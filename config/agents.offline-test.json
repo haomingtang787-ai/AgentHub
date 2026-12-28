@@ -1,0 +1,269 @@
+{
+  "schema_version": "1.0.0",
+  "agents": [
+    {
+      "schema_version": "1.0.0",
+      "agent_id": "mvp-master-cli",
+      "name": "Offline Test Master (Priority #1)",
+      "version": "1.0.0",
+      "description": "Zero-cost local Windows CLI master agent for automated offline regression testing.",
+      "role": "master",
+      "enabled": true,
+      "adapter_type": "win-cli",
+      "location": {
+        "host": "127.0.0.1",
+        "working_dir": "d:\\Desktop\\学习\\gemini",
+        "executable_path": "C:\\Program Files\\nodejs\\node.exe",
+        "endpoint_url": null,
+        "named_pipe": null,
+        "watch_dirs": null
+      },
+      "startup": {
+        "mode": "on-demand",
+        "command": "C:\\Program Files\\nodejs\\node.exe",
+        "args": ["d:\\Desktop\\学习\\gemini\\workers\\demo-master-cli.mjs"],
+        "shell_wrapper": "none",
+        "env_allowlist": ["SystemRoot", "ComSpec", "TEMP", "TMP", "PATHEXT", "PATH"],
+        "env_overrides": {},
+        "ready_check": { "type": "cli-version", "target": "--version", "interval_ms": 60000, "timeout_ms": 5000 },
+        "startup_timeout_ms": 10000,
+        "shutdown_grace_ms": 2000,
+        "encoding": "utf-8"
+      },
+      "capabilities": ["planning", "decomposition", "acceptance-review", "mvp-offline"],
+      "skills": [
+        {
+          "skill_id": "plan.orchestrate",
+          "name": "Decompose User Goal into Multi-Agent DAG",
+          "description": "Queries Gateway MCP registry and decomposes a goal into Planner -> Reviewer -> Master Acceptance.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "goal": { "type": "string" },
+              "target_file": { "type": "string" },
+              "simulate_mode": { "type": "string", "enum": ["normal", "input-required", "approval", "retry", "timeout-hang"] }
+            }
+          },
+          "output_schema": {
+            "type": "object",
+            "required": ["plan_summary", "step_count"],
+            "properties": {
+              "plan_summary": { "type": "string" },
+              "step_count": { "type": "integer", "minimum": 1 }
+            }
+          },
+          "idempotent": true,
+          "supports_streaming": true,
+          "supports_input_required": false,
+          "estimated_duration_sec": 5,
+          "danger_level": "L0_READ_ONLY",
+          "allowed_mcp_tools": ["gateway.list_agents", "gateway.task_status"]
+        },
+        {
+          "skill_id": "plan.accept",
+          "name": "Aggregate and Accept Final Deliverables",
+          "description": "Reads upstream artifacts via Gateway MCP and outputs final signoff report.",
+          "input_schema": { "type": "object", "properties": { "goal": { "type": "string" } } },
+          "output_schema": {
+            "type": "object",
+            "required": ["accepted", "verified_artifacts", "final_summary"],
+            "properties": {
+              "accepted": { "type": "boolean" },
+              "verified_artifacts": { "type": "array" },
+              "final_summary": { "type": "string" }
+            }
+          },
+          "idempotent": true,
+          "supports_streaming": true,
+          "supports_input_required": false,
+          "estimated_duration_sec": 5,
+          "danger_level": "L0_READ_ONLY",
+          "allowed_mcp_tools": ["gateway.artifact_list", "gateway.artifact_read", "gateway.task_status"]
+        },
+        {
+          "skill_id": "chat.collaborate",
+          "name": "Offline Group Chat Lead",
+          "description": "Offline test chat skill that delegates to mvp-planner-cli / mvp-reviewer-cli via <<CALL>> and MCP.",
+          "input_schema": { "type": "object" },
+          "output_schema": { "type": "object" },
+          "idempotent": true,
+          "supports_streaming": true,
+          "supports_input_required": false,
+          "estimated_duration_sec": 5,
+          "danger_level": "L0_READ_ONLY",
+          "allowed_mcp_tools": ["gateway.list_agents", "gateway.artifact_list", "gateway.artifact_read", "gateway.ask_agent"]
+        }
+      ],
+      "auth": { "type": "none", "credential_ref": null, "header_name": null },
+      "timeouts": { "default_task_timeout_ms": 60000, "max_task_timeout_ms": 180000, "heartbeat_interval_ms": 5000, "heartbeat_miss_limit": 3 },
+      "concurrency": { "max_concurrent_tasks": 2, "queue_policy": "wait", "rate_limit_per_min": 60 },
+      "path_policy": {
+        "allowed_read_paths": ["d:\\Desktop\\学习\\gemini\\workers\\sandbox-demo", "d:\\Desktop\\学习\\gemini\\docs"],
+        "allowed_write_paths": ["d:\\Desktop\\学习\\gemini\\data\\staging"],
+        "denied_paths": ["C:\\Windows"],
+        "symlink_policy": "deny"
+      },
+      "danger_level": "L0_READ_ONLY",
+      "approval_policy": { "require_approval_from_level": "L2_EXEC_LOCAL", "auto_approve_skills": ["plan.orchestrate", "plan.accept", "chat.collaborate"] },
+      "context_budget": { "max_input_tokens": 16000, "max_input_bytes": 65536, "max_artifact_count": 10, "allow_raw_files": false },
+      "metadata": { "cli_protocol": "lag-stdio-json", "priority_rank": 1, "aliases": ["master", "mvp-master-cli"], "default_chat_skill": "chat.collaborate" }
+    },
+    {
+      "schema_version": "1.0.0",
+      "agent_id": "mvp-planner-cli",
+      "name": "Offline Test Agent A (Priority #2)",
+      "version": "1.0.0",
+      "description": "Zero-cost local Windows CLI planner worker.",
+      "role": "worker",
+      "enabled": true,
+      "adapter_type": "win-cli",
+      "location": {
+        "host": "127.0.0.1",
+        "working_dir": "d:\\Desktop\\学习\\gemini",
+        "executable_path": "C:\\Program Files\\nodejs\\node.exe",
+        "endpoint_url": null,
+        "named_pipe": null,
+        "watch_dirs": null
+      },
+      "startup": {
+        "mode": "on-demand",
+        "command": "C:\\Program Files\\nodejs\\node.exe",
+        "args": ["d:\\Desktop\\学习\\gemini\\workers\\demo-planner-cli.mjs"],
+        "shell_wrapper": "none",
+        "env_allowlist": ["SystemRoot", "ComSpec", "TEMP", "TMP", "PATHEXT", "PATH"],
+        "env_overrides": {},
+        "ready_check": { "type": "cli-version", "target": "--version", "interval_ms": 60000, "timeout_ms": 5000 },
+        "startup_timeout_ms": 10000,
+        "shutdown_grace_ms": 2000,
+        "encoding": "utf-8"
+      },
+      "capabilities": ["design", "architecture", "proposal", "mvp-offline"],
+      "skills": [
+        {
+          "skill_id": "design.propose",
+          "name": "Generate Technical Proposal",
+          "description": "Reads target file via MCP and outputs technical proposal artifact.",
+          "input_schema": { "type": "object", "properties": { "target_file": { "type": "string" }, "simulate_mode": { "type": "string" } } },
+          "output_schema": { "type": "object", "required": ["proposal_title", "checklist"], "properties": { "proposal_title": { "type": "string" }, "checklist": { "type": "array", "minItems": 1 } } },
+          "idempotent": true,
+          "supports_streaming": true,
+          "supports_input_required": true,
+          "estimated_duration_sec": 5,
+          "danger_level": "L0_READ_ONLY",
+          "allowed_mcp_tools": ["gateway.workspace_read", "gateway.artifact_list"]
+        },
+        {
+          "skill_id": "chat.collaborate",
+          "name": "Offline Group Chat Planner",
+          "description": "Responds to group chat prompts and can hand off to mvp-reviewer-cli.",
+          "input_schema": { "type": "object" },
+          "output_schema": { "type": "object" },
+          "idempotent": true,
+          "supports_streaming": true,
+          "supports_input_required": false,
+          "estimated_duration_sec": 5,
+          "danger_level": "L0_READ_ONLY",
+          "allowed_mcp_tools": ["gateway.workspace_read", "gateway.artifact_list"]
+        }
+      ],
+      "auth": { "type": "none", "credential_ref": null, "header_name": null },
+      "timeouts": { "default_task_timeout_ms": 60000, "max_task_timeout_ms": 180000, "heartbeat_interval_ms": 5000, "heartbeat_miss_limit": 3 },
+      "concurrency": { "max_concurrent_tasks": 2, "queue_policy": "wait", "rate_limit_per_min": 60 },
+      "path_policy": {
+        "allowed_read_paths": ["d:\\Desktop\\学习\\gemini\\workers\\sandbox-demo", "d:\\Desktop\\学习\\gemini\\docs"],
+        "allowed_write_paths": ["d:\\Desktop\\学习\\gemini\\data\\staging"],
+        "denied_paths": ["C:\\Windows"],
+        "symlink_policy": "deny"
+      },
+      "danger_level": "L0_READ_ONLY",
+      "approval_policy": { "require_approval_from_level": "L2_EXEC_LOCAL", "auto_approve_skills": ["design.propose", "chat.collaborate"] },
+      "context_budget": { "max_input_tokens": 16000, "max_input_bytes": 65536, "max_artifact_count": 8, "allow_raw_files": false },
+      "metadata": { "cli_protocol": "lag-stdio-json", "priority_rank": 2, "aliases": ["planner", "mvp-planner-cli"], "default_chat_skill": "chat.collaborate" }
+    },
+    {
+      "schema_version": "1.0.0",
+      "agent_id": "mvp-reviewer-cli",
+      "name": "Offline Test Agent B (Priority #3)",
+      "version": "1.0.0",
+      "description": "Zero-cost local Windows CLI reviewer/patcher worker.",
+      "role": "worker",
+      "enabled": true,
+      "adapter_type": "win-cli",
+      "location": {
+        "host": "127.0.0.1",
+        "working_dir": "d:\\Desktop\\学习\\gemini",
+        "executable_path": "C:\\Program Files\\nodejs\\node.exe",
+        "endpoint_url": null,
+        "named_pipe": null,
+        "watch_dirs": null
+      },
+      "startup": {
+        "mode": "on-demand",
+        "command": "C:\\Program Files\\nodejs\\node.exe",
+        "args": ["d:\\Desktop\\学习\\gemini\\workers\\demo-reviewer-cli.mjs"],
+        "shell_wrapper": "none",
+        "env_allowlist": ["SystemRoot", "ComSpec", "TEMP", "TMP", "PATHEXT", "PATH"],
+        "env_overrides": {},
+        "ready_check": { "type": "cli-version", "target": "--version", "interval_ms": 60000, "timeout_ms": 5000 },
+        "startup_timeout_ms": 10000,
+        "shutdown_grace_ms": 2000,
+        "encoding": "utf-8"
+      },
+      "capabilities": ["implementation", "code-review", "patch-generation", "mvp-offline"],
+      "skills": [
+        {
+          "skill_id": "code.review_and_patch",
+          "name": "Produce Code Patch & Review Findings",
+          "description": "Reads proposal artifact & workspace file via MCP and emits verified unified diff + review findings.",
+          "input_schema": { "type": "object", "properties": { "target_file": { "type": "string" }, "simulate_mode": { "type": "string" } } },
+          "output_schema": { "type": "object", "required": ["verdict", "findings"], "properties": { "verdict": { "type": "string", "enum": ["patched", "approved", "changes_requested"] }, "findings": { "type": "array" } } },
+          "idempotent": true,
+          "supports_streaming": true,
+          "supports_input_required": true,
+          "estimated_duration_sec": 5,
+          "danger_level": "L1_WORKSPACE_WRITE",
+          "allowed_mcp_tools": ["gateway.artifact_read", "gateway.artifact_list", "gateway.workspace_read"]
+        },
+        {
+          "skill_id": "ops.local_exec_demo",
+          "name": "High-Risk Local Verification Action (Requires Approval)",
+          "description": "L2 skill demonstrating waiting-approval gate.",
+          "input_schema": { "type": "object", "properties": { "action_note": { "type": "string" } } },
+          "output_schema": { "type": "object", "required": ["executed", "verdict"], "properties": { "executed": { "type": "boolean" }, "verdict": { "type": "string" } } },
+          "idempotent": false,
+          "supports_streaming": false,
+          "supports_input_required": false,
+          "estimated_duration_sec": 5,
+          "danger_level": "L2_EXEC_LOCAL",
+          "allowed_mcp_tools": ["gateway.artifact_list"]
+        },
+        {
+          "skill_id": "chat.collaborate",
+          "name": "Offline Group Chat Reviewer",
+          "description": "Responds to group chat prompts as auxiliary reviewer.",
+          "input_schema": { "type": "object" },
+          "output_schema": { "type": "object" },
+          "idempotent": true,
+          "supports_streaming": true,
+          "supports_input_required": false,
+          "estimated_duration_sec": 5,
+          "danger_level": "L0_READ_ONLY",
+          "allowed_mcp_tools": ["gateway.artifact_read", "gateway.workspace_read"]
+        }
+      ],
+      "auth": { "type": "none", "credential_ref": null, "header_name": null },
+      "timeouts": { "default_task_timeout_ms": 60000, "max_task_timeout_ms": 180000, "heartbeat_interval_ms": 5000, "heartbeat_miss_limit": 3 },
+      "concurrency": { "max_concurrent_tasks": 2, "queue_policy": "wait", "rate_limit_per_min": 60 },
+      "path_policy": {
+        "allowed_read_paths": ["d:\\Desktop\\学习\\gemini\\workers\\sandbox-demo", "d:\\Desktop\\学习\\gemini\\docs"],
+        "allowed_write_paths": ["d:\\Desktop\\学习\\gemini\\data\\staging"],
+        "denied_paths": ["C:\\Windows"],
+        "symlink_policy": "deny"
+      },
+      "danger_level": "L2_EXEC_LOCAL",
+      "approval_policy": { "require_approval_from_level": "L2_EXEC_LOCAL", "auto_approve_skills": ["code.review_and_patch", "chat.collaborate"] },
+      "context_budget": { "max_input_tokens": 16000, "max_input_bytes": 65536, "max_artifact_count": 8, "allow_raw_files": false },
+      "metadata": { "cli_protocol": "lag-stdio-json", "priority_rank": 3, "aliases": ["reviewer", "mvp-reviewer-cli"], "default_chat_skill": "chat.collaborate" }
+    }
+  ]
+}

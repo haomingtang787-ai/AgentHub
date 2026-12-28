@@ -1,0 +1,798 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AgentHub</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- 36px Native Windows 11 Titlebar (color synced with Electron titleBarOverlay) -->
+  <header class="titlebar">
+    <div class="titlebar-left no-drag">
+      <button id="btn-toggle-sidebar" class="tb-icon-btn" title="展开/收起侧边栏 (Ctrl+B)">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+      </button>
+      <div class="app-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+          <path d="M12 2.5L20.2 7.25V16.75L12 21.5L3.8 16.75V7.25L12 2.5Z" stroke="currentColor" stroke-width="1.8" fill="var(--brand-soft)"/>
+          <circle cx="12" cy="8.5" r="2" fill="#d97706"/>
+          <circle cx="8.5" cy="14.5" r="2" fill="#059669"/>
+          <circle cx="15.5" cy="14.5" r="2" fill="#7c3aed"/>
+        </svg>
+      </div>
+      <span class="app-title">AgentHub</span>
+      <span class="title-sep">·</span>
+      <span class="title-sub" id="titlebar-view-label">对话</span>
+    </div>
+    <div class="titlebar-right no-drag">
+      <button id="btn-cmd-palette" class="tb-pill-btn" title="命令面板 (Ctrl+K)">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <span>命令</span>
+        <kbd>Ctrl+K</kbd>
+      </button>
+      <button id="btn-theme-toggle" class="tb-icon-btn" title="切换外观主题（浅色 / 深色 / 跟随系统）">
+        <svg id="theme-icon-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      </button>
+      <button id="btn-title-rescan" class="tb-icon-btn" title="重新检索本机 Agent、模型与插件">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+      </button>
+      <button id="btn-title-settings" class="tb-icon-btn" title="应用设置与检查更新 (Ctrl+,)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Traditional Flagship Agent Desktop Layout -->
+  <div class="app-frame" id="app-frame">
+    <!-- Single Collapsible Left Sidebar -->
+    <aside class="agent-sidebar" id="agent-sidebar">
+      <div class="sb-top-actions">
+        <button id="btn-new-room" class="new-chat-btn" title="新建多 Agent 协作会话 (Ctrl+N)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+          <span>新建协作会话</span>
+        </button>
+      </div>
+
+      <nav class="sb-nav" aria-label="主导航">
+        <button class="sb-nav-item active" data-view="chat">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>对话</span>
+        </button>
+        <button class="sb-nav-item" data-view="spend">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+          <span>开销账本</span>
+          <span class="sb-pill" id="sb-spend-pill">--</span>
+        </button>
+        <button class="sb-nav-item" data-view="sessions">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          <span>历史会话</span>
+          <span class="sb-pill" id="sb-sessions-pill">--</span>
+        </button>
+        <button class="sb-nav-item" data-view="ecology">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>本机生态</span>
+          <span class="sb-pill" id="sb-eco-pill">3/3</span>
+        </button>
+        <button class="sb-nav-item" data-view="ops">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span>运行台</span>
+          <span class="sb-dot hidden" id="rail-inbox-dot"></span>
+        </button>
+        <button class="sb-nav-item" data-view="settings">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>设置与更新</span>
+          <span class="sb-pill" id="sb-ver-pill">v1.0.0</span>
+          <span class="sb-dot hidden" id="sb-update-dot"></span>
+        </button>
+      </nav>
+
+      <div class="sb-search-wrap">
+        <div class="search-box">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="room-search" type="text" placeholder="搜索会话或历史消息..." />
+        </div>
+      </div>
+
+      <div class="sb-sec-label">最近会话</div>
+      <div id="rooms-list" class="conv-list"></div>
+      <div id="fts-search-results" class="fts-results hidden"></div>
+
+      <!-- Clean Bottom Pinned Agents Roster -->
+      <div class="sidebar-agents">
+        <div class="sidebar-section-head">
+          <span>协作团队</span>
+          <div class="sb-head-links">
+            <button id="btn-sidebar-roles" class="link-btn" title="分配角色与顺位">分工</button>
+            <button id="btn-open-ecology" class="link-btn" title="查看本机 CLI 版本、Skills 与插件">生态</button>
+          </div>
+        </div>
+        <div id="roster-list" class="mini-roster"></div>
+      </div>
+    </aside>
+
+    <!-- VIEW 1: Centered Agent Conversation Workspace + Right Workbench -->
+    <section id="view-chat" class="app-view active chat-workspace">
+      <main class="chat-main">
+        <!-- Calm Minimal Top Bar -->
+        <header class="chat-header">
+          <div class="chat-header-left">
+            <h1 id="room-title" class="editable-title" title="双击重命名会话">多 Agent 协作群聊</h1>
+            <button id="btn-open-ws" class="ws-pill" title="点击打开右侧工作区变更与文件台（可在设置中切换目录）">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+              <span id="hdr-ws-label">...</span>
+              <span id="hdr-git-badge" class="git-mini-badge hidden"></span>
+            </button>
+          </div>
+          <div class="chat-header-right">
+            <div id="active-round-bar" class="live-status-chip hidden">
+              <span class="spinner"></span>
+              <span id="active-round-text">回复中...</span>
+              <button id="btn-cancel-round" class="inline-stop-xs">停止</button>
+            </div>
+            <span id="room-mode-tag" class="hidden">互调</span>
+            <div class="hdr-team-pill" title="点击成员快捷 @，或点「分工」调整角色与顺位">
+              <div id="header-members" class="avatar-stack"></div>
+              <button id="btn-assign-roles" class="hdr-team-btn">分工</button>
+            </div>
+            <span class="hdr-sep"></span>
+            <button id="btn-export-room" class="hdr-icon-btn" title="导出会话为 Markdown">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            </button>
+            <button id="btn-room-settings" class="hdr-icon-btn" title="会话设置与工作区策略">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            </button>
+            <button id="btn-clear-room" class="hdr-icon-btn danger-hover" title="清空当前会话消息（需二次确认）">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+            </button>
+            <span class="hdr-sep"></span>
+            <button id="btn-toggle-drawer" class="hdr-icon-btn" title="展开/收起右侧工作区与工件台 (Ctrl+\)">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <!-- Centered Editorial Conversation Stream -->
+        <div id="chat-timeline" class="chat-canvas">
+          <div class="thread-container">
+            <div id="load-more-wrap" class="load-more-wrap hidden">
+              <button type="button" id="btn-load-more" class="load-more-btn">加载更早的历史消息</button>
+            </div>
+            <div id="chat-history" class="msg-group"></div>
+            <div id="chat-inline-approvals" class="inline-approvals"></div>
+            <div id="chat-live" class="msg-group"></div>
+          </div>
+        </div>
+
+        <!-- Centered Floating Composer Card -->
+        <div class="input-dock">
+          <div class="composer-shell" id="composer-dropzone">
+            <!-- Jump-to-Bottom Floating Pill -->
+            <button type="button" id="btn-scroll-bottom" class="scroll-bottom-btn hidden" title="回到底部">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>
+            </button>
+
+            <!-- Drag Overlay -->
+            <div id="drop-overlay" class="drop-overlay hidden">松开即可将文件或截图附加到消息</div>
+
+            <!-- Inline @member / @file / /skill Keyboard Autocomplete Popover -->
+            <div id="inline-ac-popover" class="inline-ac-popover hidden">
+              <div id="inline-ac-head" class="inline-ac-head">快捷引用</div>
+              <div id="inline-ac-list" class="popover-list"></div>
+            </div>
+
+            <!-- Floating /skill Popover -->
+            <div id="skill-popover" class="skill-popover hidden">
+              <div class="popover-head">
+                <input id="skill-pop-search" type="text" placeholder="搜索本机 Skills..." />
+              </div>
+              <div id="skill-pop-list" class="popover-list"></div>
+            </div>
+
+            <!-- Floating Local Permission Popover -->
+            <div id="perm-popover" class="ctrl-popover perm-popover hidden">
+              <div class="ctrl-pop-title">本地权限</div>
+              <button type="button" class="perm-opt" data-perm-mode="review">
+                <div class="perm-opt-top">
+                  <span class="perm-opt-name">请求审查</span>
+                  <span class="perm-check">✓</span>
+                </div>
+                <div class="perm-opt-desc">在沙箱中运行命令；执行敏感操作前先询问。</div>
+              </button>
+              <button type="button" class="perm-opt" data-perm-mode="auto">
+                <div class="perm-opt-top">
+                  <span class="perm-opt-name">自动</span>
+                  <span class="perm-check">✓</span>
+                </div>
+                <div class="perm-opt-desc">自动决定是否运行命令。</div>
+              </button>
+              <button type="button" class="perm-opt perm-opt-turbo" data-perm-mode="turbo">
+                <div class="perm-opt-top">
+                  <span class="perm-opt-name">极速 <span class="perm-src-badge" title="可在会话设置中统一调整，所有操作仍写入本地审计日志">来自设置 ⓘ</span></span>
+                  <span class="perm-check">✓</span>
+                </div>
+                <div class="perm-opt-desc">无限制运行所有命令。</div>
+              </button>
+            </div>
+
+            <!-- Floating Per-Agent Model & Reasoning Effort Popover -->
+            <div id="model-popover" class="ctrl-popover model-popover hidden">
+              <div class="ctrl-pop-head-row">
+                <div>
+                  <div class="ctrl-pop-title" style="padding:0;">各 Agent 模型与思考强度</div>
+                  <div class="muted" style="font-size:10.5px;">按本机启动检索的真实可用模型实时生效</div>
+                </div>
+                <button type="button" id="btn-reset-models" class="link-btn">全部恢复默认</button>
+              </div>
+              <div id="model-popover-body" class="model-pop-body"></div>
+            </div>
+
+            <div class="composer-card">
+              <div class="dock-toolbar">
+                <div class="dock-tools-left" id="mention-toolbar">
+                  <button type="button" id="btn-mention-default" class="tool-chip active" data-mention-clear="true" title="不指定 @，默认由本群 #1 负责人响应">默认</button>
+                  <button type="button" class="tool-chip c-claude" data-mention-toggle="claude" title="可多选并行：同时 @claude">@claude</button>
+                  <button type="button" class="tool-chip c-codex" data-mention-toggle="codex" title="可多选并行：同时 @codex">@codex</button>
+                  <button type="button" class="tool-chip c-agy" data-mention-toggle="agy" title="可多选并行：同时 @agy">@agy</button>
+                  <button type="button" class="tool-chip c-all" data-mention-all="true" title="全员并行各自回复并开启对比视图">@all</button>
+                  <span class="toolbar-div"></span>
+                  <button type="button" id="btn-manual-synth" class="tool-chip" title="当你觉得讨论够了，点此由当前 #1 负责人汇总以上内容">汇总</button>
+                </div>
+                <button type="button" id="btn-dock-mode" class="dock-mode-btn" title="点击修改协作模式">自由互调</button>
+              </div>
+
+              <!-- Attached Files & Pasted Screenshots Strip -->
+              <div id="composer-attachments" class="composer-attachments hidden"></div>
+              <input id="hidden-file-input" type="file" multiple class="hidden" />
+
+              <form id="chat-form" class="dock-form">
+                <textarea id="chat-input" rows="2" placeholder="输入问题、粘贴截图 (Ctrl+V)、输入 @ 引用成员/文件或 / 调用技能…"></textarea>
+                <div class="dock-footer">
+                  <div class="dock-controls-left">
+                    <button type="button" id="btn-attach-file" class="ctrl-icon-btn" title="附加本地文件或图片（也支持直接粘贴截图或拖入）">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    </button>
+                    <button type="button" id="btn-skill-picker" class="ctrl-icon-btn" title="浏览本机原生 Skills（也可直接输入 /）">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/></svg>
+                    </button>
+                    <button type="button" id="btn-perm-picker" class="ctrl-pill" title="切换本地执行权限">
+                      <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                      <span id="perm-pill-label">自动</span>
+                      <span class="chev">▾</span>
+                    </button>
+                    <button type="button" id="btn-model-picker" class="ctrl-pill" title="分别为 @claude / @codex / @agy 选择模型与思考强度">
+                      <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                      <span id="model-pill-label">模型 · 本机默认</span>
+                      <span class="chev">▾</span>
+                    </button>
+                  </div>
+                  <div class="dock-actions">
+                    <button type="button" id="btn-truncate" class="btn-stop hidden" title="立即停止当前生成并保留已输出内容 (Esc)">
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2.5"/></svg>
+                      <span>停止</span>
+                    </button>
+                    <button type="submit" id="btn-send" class="btn-send" title="发送 (Enter)">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <!-- Upgraded 3-Tab Right Workbench Drawer (Workspace Git Diff / File & Artifact Preview / Call-Chain) -->
+      <aside id="chat-drawer" class="chat-drawer hidden">
+        <div class="drawer-head">
+          <div class="drawer-tabs" id="drawer-tabs">
+            <button type="button" class="drawer-tab active" data-dtab="workspace">工作区 <span id="drawer-dirty-cnt" class="drawer-cnt hidden">0</span></button>
+            <button type="button" class="drawer-tab" data-dtab="preview">预览与工件</button>
+            <button type="button" class="drawer-tab" data-dtab="dag">调用链</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:2px;">
+            <button id="btn-drawer-refresh" class="hdr-icon-btn" title="刷新工作区状态">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            </button>
+            <button id="btn-close-drawer" class="hdr-icon-btn" title="收起">×</button>
+          </div>
+        </div>
+
+        <div class="drawer-body">
+          <!-- Tab 1: Live Workspace Git Status & Diff -->
+          <div id="drawer-pane-workspace" class="drawer-pane active">
+            <div id="drawer-ws-summary" class="ws-summary-card"></div>
+            <div class="drawer-sec-title" style="margin-top:10px;">未提交变更文件</div>
+            <div id="drawer-ws-files" class="drawer-list"></div>
+            <div id="drawer-ws-diff-box" class="drawer-preview-box hidden">
+              <div class="drawer-preview-bar">
+                <span id="drawer-diff-title" class="mono-ellipsis">Diff</span>
+                <div style="display:flex;gap:4px;">
+                  <button type="button" id="btn-diff-reveal" class="btn-ghost-xs">定位文件</button>
+                  <button type="button" id="btn-diff-close" class="btn-ghost-xs">关闭</button>
+                </div>
+              </div>
+              <pre id="drawer-diff-body" class="drawer-code-pre"></pre>
+            </div>
+          </div>
+
+          <!-- Tab 2: Rich File & Artifact Preview -->
+          <div id="drawer-pane-preview" class="drawer-pane">
+            <div id="drawer-rich-preview" class="drawer-preview-box hidden">
+              <div class="drawer-preview-bar">
+                <span id="drawer-prev-title" class="mono-ellipsis">预览</span>
+                <div style="display:flex;gap:4px;">
+                  <button type="button" id="btn-prev-copy" class="btn-ghost-xs">复制</button>
+                  <button type="button" id="btn-prev-reveal" class="btn-ghost-xs hidden">定位</button>
+                  <button type="button" id="btn-prev-patch" class="btn-ghost-xs hidden" style="color:var(--ok);font-weight:600;">应用补丁</button>
+                </div>
+              </div>
+              <div id="drawer-prev-meta" class="drawer-prev-meta"></div>
+              <div id="drawer-prev-content" class="drawer-prev-content"></div>
+            </div>
+            <div class="drawer-sec-title" style="margin-top:8px;">近期工件与补丁</div>
+            <div id="drawer-artifacts" class="drawer-list"></div>
+          </div>
+
+          <!-- Tab 3: A2A Call-Chain DAG -->
+          <div id="drawer-pane-dag" class="drawer-pane">
+            <div class="drawer-sec-title">近期任务调用链</div>
+            <div id="drawer-dag" class="drawer-list"></div>
+          </div>
+        </div>
+      </aside>
+    </section>
+
+    <!-- VIEW 2: Real-Time Local Spend Ledger & Live Balances / Quotas -->
+    <section id="view-spend" class="app-view page-view">
+      <div class="page-head">
+        <div>
+          <h1>账户余额、额度与实时开销</h1>
+          <div class="muted">实时查询 API 账户余额与 Agy 模型额度，并独立直读原生日志统计今日/7日/30日真实开销</div>
+        </div>
+        <div class="page-head-actions">
+          <button type="button" class="btn-secondary" data-open-custom-pricing="true">自定义模型单价</button>
+          <button type="button" class="btn-primary-flat" data-refresh-spend="true">刷新余额与开销</button>
+        </div>
+      </div>
+      <div class="page-scroll">
+        <div class="page-inner">
+          <div id="spend-balances-panel" class="balances-grid"></div>
+          <div id="ops-stats"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: Unified Local Historical Sessions Hub -->
+    <section id="view-sessions" class="app-view page-view">
+      <div class="page-head">
+        <div>
+          <h1>跨 CLI 历史会话库</h1>
+          <div class="muted">统一检索本机 Claude Code、Codex CLI 与 Antigravity 原生历史会话，支持费用查看、预览及一键导入群聊继续</div>
+        </div>
+        <div class="page-head-actions">
+          <button type="button" class="btn-secondary" data-refresh-sessions="true">刷新会话列表</button>
+        </div>
+      </div>
+      <div class="page-scroll">
+        <div class="page-inner">
+          <div id="ops-sessions"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 4: Local Discovery & Native Ecology Center (Clean 3-Tab Layout) -->
+    <section id="view-ecology" class="app-view page-view">
+      <div class="page-head">
+        <div>
+          <h1>本机生态与插件中心</h1>
+          <div id="eco-subtitle" class="muted">启动时自动检索本机 Windows CLI、可用模型、原生 Skills、插件与 MCP 服务</div>
+        </div>
+        <div class="page-head-actions">
+          <div class="seg-control" id="eco-tabs">
+            <button type="button" class="seg-btn active" data-ecotab="agents">Agent 与计费</button>
+            <button type="button" class="seg-btn" data-ecotab="skills">统一 Skill 同步</button>
+            <button type="button" class="seg-btn" data-ecotab="extensions">插件与 MCP</button>
+          </div>
+          <button id="btn-eco-check-updates" class="btn-secondary">检查更新</button>
+          <button id="btn-eco-rescan" class="btn-primary-flat">重新检索</button>
+        </div>
+      </div>
+
+      <div class="page-scroll">
+        <div class="page-inner">
+          <div id="eco-pane-agents" class="eco-pane active">
+            <div class="section-label">本机 Agent CLI 与独立供应商计费（启动自动检索，零硬编码路径）</div>
+            <div id="eco-agents-grid" class="agents-grid"></div>
+          </div>
+
+          <div id="eco-pane-skills" class="eco-pane">
+            <div id="eco-skill-hub" class="eco-skill-hub"></div>
+          </div>
+
+          <div id="eco-pane-extensions" class="eco-pane">
+            <div class="eco-ext-header">
+              <div class="seg-control" id="eco-filter-seg">
+                <button class="seg-btn active" data-agent="all">全部成员</button>
+                <button class="seg-btn" data-agent="claude">@claude</button>
+                <button class="seg-btn" data-agent="codex">@codex</button>
+                <button class="seg-btn" data-agent="agy">@agy</button>
+              </div>
+              <div class="search-box" style="width:240px;">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input id="eco-search" type="text" placeholder="筛选 Skills / 插件 / MCP" />
+              </div>
+            </div>
+            <div id="eco-extensions-list" class="eco-sections"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 5: Operations & System Diagnostics Console (Clean 5-Tab Layout) -->
+    <section id="view-ops" class="app-view page-view">
+      <div class="page-head">
+        <div>
+          <h1>运行台与系统诊断</h1>
+          <div class="muted">L2 写盘审批、A2A 调用链、不可变工件库、SQLite 性能维护与本地审计日志</div>
+        </div>
+        <div class="seg-control" id="ops-tabs">
+          <button class="seg-btn active" data-opstab="inbox">审批与补参 <span id="inbox-badge" class="cnt-pill hidden">0</span></button>
+          <button class="seg-btn" data-opstab="dag">调用链</button>
+          <button class="seg-btn" data-opstab="artifacts">工件库</button>
+          <button class="seg-btn" data-opstab="system">数据库与性能</button>
+          <button class="seg-btn" data-opstab="events">事件与审计</button>
+        </div>
+      </div>
+
+      <div class="page-scroll">
+        <div class="page-inner">
+          <div id="ops-inbox" class="ops-pane active"></div>
+          <div id="ops-dag" class="ops-pane"></div>
+          <div id="ops-artifacts" class="ops-pane"></div>
+          <div id="ops-system" class="ops-pane"></div>
+          <div id="ops-events" class="ops-pane">
+            <div class="muted" id="event-cursor" style="margin-bottom:8px;">Last-Event-ID: 0</div>
+            <div class="ops-two-col">
+              <div>
+                <div class="section-label">实时事件流</div>
+                <div id="events-view" class="mono-box"></div>
+              </div>
+              <div>
+                <div class="section-label">安全审计日志</div>
+                <div id="audit-view" class="mono-box"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+    <!-- VIEW 6: App Settings & GitHub Releases Self-Update -->
+    <section id="view-settings" class="app-view page-view">
+      <div class="page-head">
+        <div>
+          <h1>应用设置与检查更新</h1>
+          <div class="muted">管理 AgentHub 版本更新、外观主题、Windows 开机自启、计费汇率与本地数据维护</div>
+        </div>
+        <div class="page-head-actions">
+          <button type="button" id="btn-settings-check-update" class="btn-primary-flat">检查应用更新</button>
+        </div>
+      </div>
+      <div class="page-scroll">
+        <div class="page-inner settings-inner" id="settings-page-body"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Quiet 22px Native Bottom Status Bar (clean non-debug wording) -->
+  <footer class="statusbar">
+    <div class="status-left">
+      <span class="status-item" id="conn-wrap" title="本地回环安全通道 127.0.0.1:18790"><span class="live-dot" id="sse-dot"></span><span id="conn-label">连接中</span></span>
+      <button id="status-discovery-btn" class="status-btn" title="点击打开本机生态与插件中心">检索本机中...</button>
+    </div>
+    <div class="status-right">
+      <button id="status-balance-btn" class="status-btn mono" title="账户余额与 Agy 剩余额度（点击查看详情）">余额 --</button>
+      <button id="status-spend-btn" class="status-btn mono" title="今日跨 CLI 实时开销（点击查看实时开销账本）">今日 --</button>
+      <button id="status-ws-btn" class="status-btn mono" title="点击在右侧工作区台查看变更，或设置中切换目录">...</button>
+      <span id="status-metrics" class="status-item"></span>
+    </div>
+  </footer>
+
+  <!-- Toast Container -->
+  <div id="toast-root" class="toast-root"></div>
+
+  <!-- Ctrl+K Global Command Palette -->
+  <div id="cmd-palette-modal" class="modal hidden">
+    <div class="dialog-box cmd-dialog">
+      <div class="cmd-input-wrap">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="cmd-palette-input" type="text" placeholder="搜索命令、切换会话、主题或权限模式…" />
+        <kbd>Esc</kbd>
+      </div>
+      <div id="cmd-palette-list" class="cmd-list"></div>
+    </div>
+  </div>
+
+  <!-- Native Confirmation Dialog (for Clear / Delete) -->
+  <div id="confirm-modal" class="modal hidden">
+    <div class="dialog-box small-dialog">
+      <div class="dialog-head">
+        <h3 id="confirm-title">确认操作</h3>
+        <button id="confirm-close" class="hdr-icon-btn">×</button>
+      </div>
+      <div class="dialog-body">
+        <p id="confirm-desc" style="margin:0;color:var(--ink-2);line-height:1.6;"></p>
+      </div>
+      <div class="dialog-foot">
+        <button id="confirm-cancel" type="button" class="btn-secondary">取消</button>
+        <button id="confirm-ok" type="button" class="btn-err">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Native ContentDialog: Assign Roles & Team Hierarchy -->
+  <div id="roles-modal" class="modal hidden">
+    <div class="dialog-box roles-dialog">
+      <div class="dialog-head">
+        <div>
+          <h3>分配成员角色与地位</h3>
+          <div class="muted">调整上下顺位决定谁是 #1 负责人（默认响应），可自定义产品经理、程序员、架构审查等岗位，之后直接 @角色名 也能呼叫</div>
+        </div>
+        <button id="roles-close" class="hdr-icon-btn">×</button>
+      </div>
+      <div class="dialog-body">
+        <div class="role-presets">
+          <span class="muted">快捷队形：</span>
+          <button type="button" class="preset-chip" data-role-preset="std">Claude 架构 · Codex 程序员 · Agy 产品</button>
+          <button type="button" class="preset-chip" data-role-preset="pm-agy">Agy #1 产品经理 · Codex 程序员 · Claude 审查</button>
+          <button type="button" class="preset-chip" data-role-preset="dev-codex">Codex #1 主程 · Claude 架构 · Agy 体验测试</button>
+        </div>
+        <div id="roles-editor-list" class="roles-editor-list"></div>
+      </div>
+      <div class="dialog-foot">
+        <button id="roles-cancel" type="button" class="btn-secondary">取消</button>
+        <button id="btn-save-roles" type="button" class="btn-primary-flat">保存分工</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Native ContentDialog: Room Settings -->
+  <div id="settings-modal" class="modal hidden">
+    <div class="dialog-box small-dialog">
+      <div class="dialog-head">
+        <h3>会话设置</h3>
+        <button id="settings-close" class="hdr-icon-btn">×</button>
+      </div>
+      <div class="dialog-body">
+        <label class="field">
+          <span>会话名称</span>
+          <input id="setting-title" type="text" placeholder="输入会话标题" />
+        </label>
+        <label class="field">
+          <span>绑定本地工作区目录</span>
+          <div class="input-row">
+            <input id="setting-workspace" type="text" placeholder="选择本地 Windows 目录" />
+            <button id="btn-pick-folder" type="button" class="btn-secondary">浏览...</button>
+          </div>
+        </label>
+        <label class="field">
+          <span>本地执行权限</span>
+          <select id="setting-perm-mode">
+            <option value="review">请求审查（沙箱只读/计划，敏感操作前询问）</option>
+            <option value="auto">自动（自动决定是否运行命令与工作区编辑）</option>
+            <option value="turbo">极速（无限制运行所有命令）</option>
+          </select>
+        </label>
+        <div class="grid-2">
+          <label class="field">
+            <span>默认协作模式</span>
+            <select id="setting-mode">
+              <option value="collab">自由互调协作</option>
+              <option value="direct">单点直问</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>最大互调步数</span>
+            <input id="setting-max-hops" type="number" min="1" max="12" value="5" />
+          </label>
+        </div>
+        <label class="check-row">
+          <input id="setting-auto-synth" type="checkbox" />
+          <span>每轮结束后自动汇总（默认关闭，需要时再点「汇总」）</span>
+        </label>
+        <label class="check-row">
+          <input id="setting-auto-failover" type="checkbox" checked />
+          <span>单个 Agent 失败时按优先级自动降级</span>
+        </label>
+      </div>
+      <div class="dialog-foot">
+        <button id="settings-cancel" type="button" class="btn-secondary">取消</button>
+        <button id="btn-save-settings" type="button" class="btn-primary-flat">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Native ContentDialog: New Room -->
+  <div id="new-room-modal" class="modal hidden">
+    <div class="dialog-box small-dialog">
+      <div class="dialog-head">
+        <h3>新建协作会话</h3>
+        <button id="new-room-close" class="hdr-icon-btn">×</button>
+      </div>
+      <form id="new-room-form">
+        <div class="dialog-body">
+          <label class="field">
+            <span>会话名称（留空将在首条消息后自动生成）</span>
+            <input id="new-room-title" type="text" placeholder="例如：核心模块重构" />
+          </label>
+          <label class="field">
+            <span>绑定工作区目录（可选）</span>
+            <div class="input-row">
+              <input id="new-room-ws" type="text" placeholder="留空沿用当前工作区" />
+              <button id="btn-new-room-pick" type="button" class="btn-secondary">浏览...</button>
+            </div>
+          </label>
+          <label class="field">
+            <span>协作模式</span>
+            <select id="new-room-mode">
+              <option value="collab">自由互调协作（允许 Agent 互相调用）</option>
+              <option value="direct">单点直问</option>
+            </select>
+          </label>
+        </div>
+        <div class="dialog-foot">
+          <button type="button" id="new-room-cancel" class="btn-secondary">取消</button>
+          <button type="submit" class="btn-primary-flat">创建</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Native ContentDialog: Standalone Custom Model Pricing & Multiplier Editor -->
+  <div id="custom-pricing-modal" class="modal hidden">
+    <div class="dialog-box roles-dialog">
+      <div class="dialog-head">
+        <div>
+          <h3>自定义模型单价与渠道倍率</h3>
+          <div class="muted">完全独立管理：可为任意自定义/冷门模型添加单价（USD / 1M tokens），或为中转渠道设置倍率</div>
+        </div>
+        <button id="custom-pricing-close" type="button" class="hdr-icon-btn">×</button>
+      </div>
+      <div class="dialog-body">
+        <div class="section-label" style="margin-bottom:0;">各 Agent 渠道倍率（默认 1.0，例如半价中转填 0.5）</div>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;">
+          <label class="field">
+            <span>@claude 倍率</span>
+            <input id="cp-mult-claude" type="number" step="0.05" min="0.01" max="20" value="1" />
+          </label>
+          <label class="field">
+            <span>@codex 倍率</span>
+            <input id="cp-mult-codex" type="number" step="0.05" min="0.01" max="20" value="1" />
+          </label>
+          <label class="field">
+            <span>@agy 倍率</span>
+            <input id="cp-mult-agy" type="number" step="0.05" min="0.01" max="20" value="1" />
+          </label>
+        </div>
+
+        <div class="section-label" style="margin-top:4px;margin-bottom:0;">添加 / 覆盖模型单价（USD / 百万 Token）</div>
+        <form id="custom-pricing-add-form" style="display:flex;flex-direction:column;gap:8px;">
+          <div style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr;gap:6px;">
+            <label class="field">
+              <span>模型 ID</span>
+              <input id="cp-model-id" type="text" placeholder="如 deepseek-flash" required />
+            </label>
+            <label class="field">
+              <span>输入 $/M</span>
+              <input id="cp-in" type="number" step="0.001" min="0" value="0.30" required />
+            </label>
+            <label class="field">
+              <span>输出 $/M</span>
+              <input id="cp-out" type="number" step="0.001" min="0" value="1.20" required />
+            </label>
+            <label class="field">
+              <span>缓存读 $/M</span>
+              <input id="cp-cr" type="number" step="0.001" min="0" value="0.006" />
+            </label>
+            <label class="field">
+              <span>缓存写 $/M</span>
+              <input id="cp-cw" type="number" step="0.001" min="0" value="0" />
+            </label>
+          </div>
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="submit" class="btn-secondary" style="height:26px;padding:0 12px;">+ 添加模型单价</button>
+          </div>
+        </form>
+
+        <div class="section-label" style="margin-bottom:0;">已保存的自定义模型单价</div>
+        <div id="custom-pricing-list" class="roles-editor-list"></div>
+      </div>
+      <div class="dialog-foot">
+        <button id="custom-pricing-cancel" type="button" class="btn-secondary">关闭</button>
+        <button id="custom-pricing-save-mult" type="button" class="btn-primary-flat">保存渠道倍率</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Native ContentDialog: Create Unified Cross-Agent Skill -->
+  <div id="new-skill-modal" class="modal hidden">
+    <div class="dialog-box small-dialog">
+      <div class="dialog-head">
+        <h3>新建跨 Agent 统一 Skill</h3>
+        <button id="new-skill-close" class="hdr-icon-btn">×</button>
+      </div>
+      <form id="new-skill-form">
+        <div class="dialog-body">
+          <div class="grid-2">
+            <label class="field">
+              <span>Skill 标识 (slug)</span>
+              <input id="new-skill-slug" type="text" placeholder="例如：code-audit" required />
+            </label>
+            <label class="field">
+              <span>显示名称</span>
+              <input id="new-skill-name" type="text" placeholder="例如：安全代码审查" />
+            </label>
+          </div>
+          <label class="field">
+            <span>一句话用途描述</span>
+            <input id="new-skill-desc" type="text" placeholder="说明何时触发及做什么" />
+          </label>
+          <label class="field">
+            <span>SKILL.md 指令内容</span>
+            <textarea id="new-skill-body" rows="6" class="field-textarea" placeholder="编写标准化的操作步骤、规范与约束..."></textarea>
+          </label>
+          <div class="field">
+            <span>同步安装到本机 Agent</span>
+            <div style="display:flex;gap:14px;flex-wrap:wrap;padding-top:2px;">
+              <label class="check-row"><input id="new-skill-tgt-claude" type="checkbox" checked /><span>Claude</span></label>
+              <label class="check-row"><input id="new-skill-tgt-codex" type="checkbox" checked /><span>Codex</span></label>
+              <label class="check-row"><input id="new-skill-tgt-agy" type="checkbox" checked /><span>Agy</span></label>
+            </div>
+          </div>
+        </div>
+        <div class="dialog-foot">
+          <button type="button" id="new-skill-cancel" class="btn-secondary">取消</button>
+          <button type="submit" class="btn-primary-flat">创建并同步</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Native ContentDialog: Session Preview & Import -->
+  <div id="session-preview-modal" class="modal hidden">
+    <div class="dialog-box wide-dialog">
+      <div class="dialog-head">
+        <div>
+          <h3 id="session-preview-title">历史会话预览</h3>
+          <div id="session-preview-meta" class="muted"></div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button id="session-preview-import" type="button" class="btn-primary-flat">导入到群聊继续</button>
+          <button id="session-preview-close" type="button" class="hdr-icon-btn">×</button>
+        </div>
+      </div>
+      <div id="session-preview-body" class="modal-rich-body"></div>
+    </div>
+  </div>
+
+  <!-- Fallback Modal: Full Artifact Preview -->
+  <div id="artifact-modal" class="modal hidden">
+    <div class="dialog-box wide-dialog">
+      <div class="dialog-head">
+        <div>
+          <h3 id="modal-title">工件预览</h3>
+          <div id="modal-meta" class="muted"></div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button id="modal-copy" class="btn-secondary">复制</button>
+          <button id="modal-apply-patch" class="btn-ok hidden">申请应用补丁 (L2 审批)</button>
+          <button id="modal-close" class="hdr-icon-btn">×</button>
+        </div>
+      </div>
+      <div id="modal-body" class="modal-rich-body"></div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

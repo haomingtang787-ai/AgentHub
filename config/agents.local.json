@@ -1,0 +1,269 @@
+{
+  "schema_version": "1.0.0",
+  "agents": [
+    {
+      "schema_version": "1.0.0",
+      "agent_id": "claude",
+      "name": "Claude Code (主控 · 优先 #1)",
+      "version": "1.0.0",
+      "description": "Primary lead agent. Automatically discovered on local Windows at startup; preserves all native Claude Code skills, plugins, hooks, and MCP servers.",
+      "role": "master",
+      "enabled": true,
+      "adapter_type": "win-cli",
+      "location": {
+        "host": "127.0.0.1",
+        "working_dir": "auto",
+        "executable_path": "auto",
+        "endpoint_url": null,
+        "named_pipe": null,
+        "watch_dirs": null
+      },
+      "startup": {
+        "mode": "on-demand",
+        "command": "auto",
+        "args": [],
+        "shell_wrapper": "none",
+        "env_allowlist": ["SystemRoot", "ComSpec", "TEMP", "TMP", "PATHEXT", "PATH", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA"],
+        "env_overrides": {
+          "NO_PROXY": "127.0.0.1,localhost,::1"
+        },
+        "ready_check": { "type": "cli-version", "target": "--version", "interval_ms": 60000, "timeout_ms": 8000 },
+        "startup_timeout_ms": 20000,
+        "shutdown_grace_ms": 5000,
+        "encoding": "utf-8"
+      },
+      "capabilities": ["master", "architecture", "planning", "code-review", "native-skills", "native-plugins", "mcp-client", "group-chat"],
+      "skills": [
+        {
+          "skill_id": "chat.collaborate",
+          "name": "Native Claude Group Chat & Cross-Agent Delegation",
+          "description": "Runs Claude Code with all native skills, plugins, and MCP servers intact, plus gateway_ask_agent to collaborate with @codex and @agy.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "message": { "type": "string" },
+              "room_id": { "type": "string" }
+            }
+          },
+          "output_schema": { "type": "object" },
+          "idempotent": true,
+          "supports_streaming": true,
+          "supports_input_required": false,
+          "estimated_duration_sec": 30,
+          "danger_level": "L1_WORKSPACE_WRITE",
+          "allowed_mcp_tools": [
+            "gateway_list_agents",
+            "gateway_artifact_list",
+            "gateway_artifact_read",
+            "gateway_workspace_read",
+            "gateway_task_status",
+            "gateway_ask_agent",
+            "gateway_ask_agents"
+          ]
+        }
+      ],
+      "auth": { "type": "none", "credential_ref": null, "header_name": null },
+      "timeouts": { "default_task_timeout_ms": 240000, "max_task_timeout_ms": 600000, "heartbeat_interval_ms": 15000, "heartbeat_miss_limit": 4 },
+      "concurrency": { "max_concurrent_tasks": 2, "queue_policy": "wait", "rate_limit_per_min": 20 },
+      "path_policy": {
+        "allowed_read_paths": ["auto"],
+        "allowed_write_paths": ["auto"],
+        "denied_paths": ["C:\\Windows"],
+        "symlink_policy": "deny"
+      },
+      "danger_level": "L2_EXEC_LOCAL",
+      "approval_policy": {
+        "require_approval_from_level": "L2_EXEC_LOCAL",
+        "auto_approve_skills": ["chat.collaborate"]
+      },
+      "context_budget": { "max_input_tokens": 24000, "max_input_bytes": 131072, "max_artifact_count": 8, "allow_raw_files": false },
+      "metadata": {
+        "auto_discover": true,
+        "cli_protocol": "claude-cli",
+        "probe_args": ["--version"],
+        "inherit_user_env": true,
+        "preserve_native_extensions": true,
+        "priority_rank": 1,
+        "aliases": ["claude", "cc", "主控"],
+        "group_role_hint": "主控优先 #1 · 自动检索本机原生 Skill/插件/MCP，可实时互调 @codex / @agy",
+        "default_chat_skill": "chat.collaborate"
+      }
+    },
+    {
+      "schema_version": "1.0.0",
+      "agent_id": "codex",
+      "name": "Codex CLI (主力协作 · #2)",
+      "version": "1.0.0",
+      "description": "Secondary engineering & verification agent. Automatically discovered on local Windows at startup; preserves all native Codex skills, bundled plugins, and MCP servers.",
+      "role": "hybrid",
+      "enabled": true,
+      "adapter_type": "win-cli",
+      "location": {
+        "host": "127.0.0.1",
+        "working_dir": "auto",
+        "executable_path": "auto",
+        "endpoint_url": null,
+        "named_pipe": null,
+        "watch_dirs": null
+      },
+      "startup": {
+        "mode": "on-demand",
+        "command": "auto",
+        "args": [],
+        "shell_wrapper": "none",
+        "env_allowlist": ["SystemRoot", "ComSpec", "TEMP", "TMP", "PATHEXT", "PATH", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA"],
+        "env_overrides": {
+          "NO_PROXY": "127.0.0.1,localhost,::1"
+        },
+        "ready_check": { "type": "cli-version", "target": "--version", "interval_ms": 60000, "timeout_ms": 8000 },
+        "startup_timeout_ms": 20000,
+        "shutdown_grace_ms": 5000,
+        "encoding": "utf-8"
+      },
+      "capabilities": ["implementation", "code-review", "patch-generation", "native-skills", "native-plugins", "group-chat"],
+      "skills": [
+        {
+          "skill_id": "chat.collaborate",
+          "name": "Native Codex Group Chat & Engineering",
+          "description": "Runs `codex exec` preserving all user ~/.codex/config.toml skills, plugins, and MCP servers alongside gateway collaboration.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "message": { "type": "string" },
+              "room_id": { "type": "string" }
+            }
+          },
+          "output_schema": { "type": "object" },
+          "idempotent": true,
+          "supports_streaming": true,
+          "supports_input_required": false,
+          "estimated_duration_sec": 45,
+          "danger_level": "L1_WORKSPACE_WRITE",
+          "allowed_mcp_tools": [
+            "gateway_list_agents",
+            "gateway_artifact_list",
+            "gateway_artifact_read",
+            "gateway_workspace_read",
+            "gateway_task_status",
+            "gateway_ask_agent",
+            "gateway_ask_agents"
+          ]
+        }
+      ],
+      "auth": { "type": "none", "credential_ref": null, "header_name": null },
+      "timeouts": { "default_task_timeout_ms": 240000, "max_task_timeout_ms": 600000, "heartbeat_interval_ms": 15000, "heartbeat_miss_limit": 4 },
+      "concurrency": { "max_concurrent_tasks": 2, "queue_policy": "wait", "rate_limit_per_min": 20 },
+      "path_policy": {
+        "allowed_read_paths": ["auto"],
+        "allowed_write_paths": ["auto"],
+        "denied_paths": ["C:\\Windows"],
+        "symlink_policy": "deny"
+      },
+      "danger_level": "L2_EXEC_LOCAL",
+      "approval_policy": {
+        "require_approval_from_level": "L2_EXEC_LOCAL",
+        "auto_approve_skills": ["chat.collaborate"]
+      },
+      "context_budget": { "max_input_tokens": 24000, "max_input_bytes": 131072, "max_artifact_count": 8, "allow_raw_files": false },
+      "metadata": {
+        "auto_discover": true,
+        "cli_protocol": "codex-cli",
+        "probe_args": ["--version"],
+        "inherit_user_env": true,
+        "preserve_native_extensions": true,
+        "priority_rank": 2,
+        "aliases": ["codex", "cx", "openai"],
+        "group_role_hint": "主力协作 #2 · 自动检索 Codex 原生 Skill/插件/MCP，擅长深审与实现",
+        "default_chat_skill": "chat.collaborate"
+      }
+    },
+    {
+      "schema_version": "1.0.0",
+      "agent_id": "agy",
+      "name": "Antigravity CLI (协作 #3)",
+      "version": "1.0.0",
+      "description": "Local Antigravity CLI (`agy.exe`). Automatically discovered on local Windows at startup; preserves all native Antigravity skills, plugins, and MCP tools.",
+      "role": "hybrid",
+      "enabled": true,
+      "adapter_type": "win-cli",
+      "location": {
+        "host": "127.0.0.1",
+        "working_dir": "auto",
+        "executable_path": "auto",
+        "endpoint_url": null,
+        "named_pipe": null,
+        "watch_dirs": null
+      },
+      "startup": {
+        "mode": "on-demand",
+        "command": "auto",
+        "args": [],
+        "shell_wrapper": "none",
+        "env_allowlist": ["SystemRoot", "ComSpec", "TEMP", "TMP", "PATHEXT", "PATH", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA"],
+        "env_overrides": {
+          "NO_PROXY": "127.0.0.1,localhost,::1"
+        },
+        "ready_check": { "type": "cli-version", "target": "--version", "interval_ms": 60000, "timeout_ms": 8000 },
+        "startup_timeout_ms": 20000,
+        "shutdown_grace_ms": 5000,
+        "encoding": "utf-8"
+      },
+      "capabilities": ["planning", "research", "code-review", "native-skills", "native-plugins", "group-chat"],
+      "skills": [
+        {
+          "skill_id": "chat.collaborate",
+          "name": "Native Agy Group Chat & Collaboration",
+          "description": "Runs `agy.exe --output-format stream-json --no-server` with all native Antigravity skills & plugins preserved.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "message": { "type": "string" },
+              "room_id": { "type": "string" }
+            }
+          },
+          "output_schema": { "type": "object" },
+          "idempotent": true,
+          "supports_streaming": true,
+          "supports_input_required": false,
+          "estimated_duration_sec": 30,
+          "danger_level": "L1_WORKSPACE_WRITE",
+          "allowed_mcp_tools": [
+            "gateway_list_agents",
+            "gateway_artifact_list",
+            "gateway_artifact_read",
+            "gateway_workspace_read",
+            "gateway_task_status",
+            "gateway_ask_agent",
+            "gateway_ask_agents"
+          ]
+        }
+      ],
+      "auth": { "type": "none", "credential_ref": null, "header_name": null },
+      "timeouts": { "default_task_timeout_ms": 240000, "max_task_timeout_ms": 600000, "heartbeat_interval_ms": 15000, "heartbeat_miss_limit": 4 },
+      "concurrency": { "max_concurrent_tasks": 2, "queue_policy": "wait", "rate_limit_per_min": 20 },
+      "path_policy": {
+        "allowed_read_paths": ["auto"],
+        "allowed_write_paths": ["auto"],
+        "denied_paths": ["C:\\Windows"],
+        "symlink_policy": "deny"
+      },
+      "danger_level": "L2_EXEC_LOCAL",
+      "approval_policy": {
+        "require_approval_from_level": "L2_EXEC_LOCAL",
+        "auto_approve_skills": ["chat.collaborate"]
+      },
+      "context_budget": { "max_input_tokens": 24000, "max_input_bytes": 131072, "max_artifact_count": 8, "allow_raw_files": false },
+      "metadata": {
+        "auto_discover": true,
+        "cli_protocol": "agy-cli",
+        "probe_args": ["--version"],
+        "inherit_user_env": true,
+        "preserve_native_extensions": true,
+        "priority_rank": 3,
+        "aliases": ["agy", "antigravity", "gemini"],
+        "group_role_hint": "协作 #3 · 自动检索 Agy 原生 Skill/插件/MCP，随时参与群聊互调",
+        "default_chat_skill": "chat.collaborate"
+      }
+    }
+  ]
+}

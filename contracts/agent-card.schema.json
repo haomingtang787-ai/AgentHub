@@ -1,0 +1,325 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local-agent-gateway.localhost/schemas/agent-card.schema.json",
+  "title": "Unified Local Agent Card (Windows Native A2A-Style)",
+  "description": "Declarative contract describing an existing local Windows agent's identity, transport adapter, startup lifecycle, capabilities, skills, I/O schemas, auth reference, budgets, path policy, and danger level.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "agent_id",
+    "name",
+    "version",
+    "role",
+    "adapter_type",
+    "location",
+    "startup",
+    "capabilities",
+    "skills",
+    "auth",
+    "timeouts",
+    "concurrency",
+    "path_policy",
+    "danger_level",
+    "context_budget"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "agent_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{1,62}$",
+      "description": "Unique lowercase identifier used in routing, ACLs, and call chains."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$"
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 1000
+    },
+    "role": {
+      "type": "string",
+      "enum": ["master", "worker", "hybrid"],
+      "description": "master: decomposes/accepts; worker: executes delegated skills; hybrid: both."
+    },
+    "enabled": {
+      "type": "boolean",
+      "default": true
+    },
+    "adapter_type": {
+      "type": "string",
+      "enum": ["win-cli", "http-api", "mcp-agent", "watch-folder"]
+    },
+    "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["host", "working_dir"],
+      "properties": {
+        "host": {
+          "type": "string",
+          "enum": ["127.0.0.1", "localhost"],
+          "description": "Hard-restricted to local loopback by default."
+        },
+        "working_dir": {
+          "type": "string",
+          "pattern": "^[A-Za-z]:\\\\.*",
+          "description": "Absolute Windows path with drive letter."
+        },
+        "executable_path": {
+          "type": ["string", "null"],
+          "description": "Absolute Windows path to .exe/.cmd/.ps1 or command resolved on PATH."
+        },
+        "endpoint_url": {
+          "type": ["string", "null"],
+          "pattern": "^https?://(127\\.0\\.0\\.1|localhost)(:\\d{1,5})?(/.*)?$",
+          "description": "Local loopback HTTP endpoint for http-api or Streamable HTTP MCP agents."
+        },
+        "named_pipe": {
+          "type": ["string", "null"],
+          "pattern": "^\\\\\\\\\\.\\\\pipe\\\\[A-Za-z0-9._-]+$",
+          "description": "Optional Windows Named Pipe path (\\\\.\\pipe\\...)."
+        },
+        "watch_dirs": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["inbox_dir", "outbox_dir"],
+          "properties": {
+            "inbox_dir": { "type": "string", "pattern": "^[A-Za-z]:\\\\.*" },
+            "outbox_dir": { "type": "string", "pattern": "^[A-Za-z]:\\\\.*" },
+            "processing_dir": { "type": "string", "pattern": "^[A-Za-z]:\\\\.*" },
+            "error_dir": { "type": "string", "pattern": "^[A-Za-z]:\\\\.*" }
+          }
+        }
+      }
+    },
+    "startup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "startup_timeout_ms", "shutdown_grace_ms"],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["on-demand", "daemon", "external-managed"],
+          "description": "on-demand: spawn per task; daemon: gateway supervises long-lived process; external-managed: already running locally."
+        },
+        "command": {
+          "type": ["string", "null"]
+        },
+        "args": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "shell_wrapper": {
+          "type": "string",
+          "enum": ["none", "powershell", "cmd"],
+          "default": "none",
+          "description": "Prefer 'none' (spawn shell:false) to prevent command injection."
+        },
+        "env_allowlist": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["SystemRoot", "ComSpec", "TEMP", "TMP", "PATHEXT", "PATH"],
+          "description": "Only these parent env vars are passed to the child process."
+        },
+        "env_overrides": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "default": {},
+          "description": "Non-secret overrides (e.g. NO_PROXY, PYTHONUTF8=1). Never store secrets here."
+        },
+        "ready_check": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "interval_ms", "timeout_ms"],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": ["http-get", "cli-version", "mcp-ping", "folder-writable", "named-pipe-connect"]
+            },
+            "target": { "type": ["string", "null"] },
+            "expected_status": { "type": "integer", "minimum": 100, "maximum": 599 },
+            "interval_ms": { "type": "integer", "minimum": 500, "maximum": 300000 },
+            "timeout_ms": { "type": "integer", "minimum": 500, "maximum": 60000 }
+          }
+        },
+        "startup_timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 120000 },
+        "shutdown_grace_ms": { "type": "integer", "minimum": 500, "maximum": 60000 },
+        "encoding": {
+          "type": "string",
+          "enum": ["utf-8", "gb18030-fallback"],
+          "default": "utf-8"
+        }
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9._:-]{1,63}$"
+      }
+    },
+    "skills": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skill_id",
+          "name",
+          "description",
+          "input_schema",
+          "output_schema",
+          "idempotent",
+          "danger_level"
+        ],
+        "properties": {
+          "skill_id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9._-]{1,63}$"
+          },
+          "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "description": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "input_schema": {
+            "type": "object",
+            "description": "JSON Schema object validating structured task inputs."
+          },
+          "output_schema": {
+            "type": "object",
+            "description": "JSON Schema object validating structured task outputs."
+          },
+          "idempotent": { "type": "boolean" },
+          "supports_streaming": { "type": "boolean", "default": false },
+          "supports_input_required": { "type": "boolean", "default": false },
+          "estimated_duration_sec": { "type": "integer", "minimum": 1, "maximum": 86400 },
+          "danger_level": {
+            "type": "string",
+            "enum": ["L0_READ_ONLY", "L1_WORKSPACE_WRITE", "L2_EXEC_LOCAL", "L3_SYSTEM_OR_NETWORK"]
+          },
+          "allowed_mcp_tools": {
+            "type": "array",
+            "items": { "type": "string" },
+            "default": []
+          }
+        }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["none", "bearer-env", "hmac-local", "win-pipe-dacl", "dpapi-ref"]
+        },
+        "credential_ref": {
+          "type": ["string", "null"],
+          "description": "Environment variable name or DPAPI vault key name. Never raw secret material."
+        },
+        "header_name": {
+          "type": ["string", "null"],
+          "default": "Authorization"
+        }
+      }
+    },
+    "timeouts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "default_task_timeout_ms",
+        "max_task_timeout_ms",
+        "heartbeat_interval_ms",
+        "heartbeat_miss_limit"
+      ],
+      "properties": {
+        "default_task_timeout_ms": { "type": "integer", "minimum": 5000, "maximum": 86400000 },
+        "max_task_timeout_ms": { "type": "integer", "minimum": 5000, "maximum": 86400000 },
+        "heartbeat_interval_ms": { "type": "integer", "minimum": 1000, "maximum": 300000 },
+        "heartbeat_miss_limit": { "type": "integer", "minimum": 1, "maximum": 20 }
+      }
+    },
+    "concurrency": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_concurrent_tasks", "queue_policy"],
+      "properties": {
+        "max_concurrent_tasks": { "type": "integer", "minimum": 1, "maximum": 32 },
+        "queue_policy": { "type": "string", "enum": ["wait", "reject"] },
+        "rate_limit_per_min": { "type": "integer", "minimum": 1, "maximum": 600, "default": 30 }
+      }
+    },
+    "path_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["allowed_read_paths", "allowed_write_paths", "denied_paths", "symlink_policy"],
+      "properties": {
+        "allowed_read_paths": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[A-Za-z]:\\\\.*" }
+        },
+        "allowed_write_paths": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[A-Za-z]:\\\\.*" }
+        },
+        "denied_paths": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "symlink_policy": {
+          "type": "string",
+          "enum": ["deny", "resolve-inside-root"],
+          "default": "deny"
+        }
+      }
+    },
+    "danger_level": {
+      "type": "string",
+      "enum": ["L0_READ_ONLY", "L1_WORKSPACE_WRITE", "L2_EXEC_LOCAL", "L3_SYSTEM_OR_NETWORK"],
+      "description": "Maximum privilege ceiling for this agent."
+    },
+    "approval_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "require_approval_from_level": {
+          "type": "string",
+          "enum": ["L0_READ_ONLY", "L1_WORKSPACE_WRITE", "L2_EXEC_LOCAL", "L3_SYSTEM_OR_NETWORK"],
+          "default": "L2_EXEC_LOCAL"
+        },
+        "auto_approve_skills": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        }
+      }
+    },
+    "context_budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_input_tokens", "max_input_bytes", "max_artifact_count"],
+      "properties": {
+        "max_input_tokens": { "type": "integer", "minimum": 512, "maximum": 200000 },
+        "max_input_bytes": { "type": "integer", "minimum": 2048, "maximum": 10485760 },
+        "max_artifact_count": { "type": "integer", "minimum": 0, "maximum": 50 },
+        "allow_raw_files": { "type": "boolean", "default": false }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": true
+    }
+  }
+}

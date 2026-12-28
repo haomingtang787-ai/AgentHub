@@ -1,0 +1,393 @@
+{
+  "$comment": "TEMPLATE ONLY - Illustrates the 4 Windows Adapter contracts without assuming or fabricating your real local agents' APIs. Replace after inventory confirmation.",
+  "schema_version": "1.0.0",
+  "agents": [
+    {
+      "schema_version": "1.0.0",
+      "agent_id": "tpl-master-cli",
+      "name": "[TEMPLATE] Master Orchestrating Agent (Windows CLI)",
+      "version": "0.1.0",
+      "description": "Template showing a Windows CLI-based master agent that decomposes goals and reviews deliverables.",
+      "role": "master",
+      "enabled": false,
+      "adapter_type": "win-cli",
+      "location": {
+        "host": "127.0.0.1",
+        "working_dir": "d:\\Desktop\\学习\\gemini",
+        "executable_path": "C:\\Program Files\\nodejs\\node.exe",
+        "endpoint_url": null,
+        "named_pipe": null,
+        "watch_dirs": null
+      },
+      "startup": {
+        "mode": "on-demand",
+        "command": "C:\\Program Files\\nodejs\\node.exe",
+        "args": ["<REPLACE_WITH_REAL_CLI_SCRIPT_OR_ARGS>"],
+        "shell_wrapper": "none",
+        "env_allowlist": ["SystemRoot", "ComSpec", "TEMP", "TMP", "PATHEXT", "PATH"],
+        "env_overrides": {
+          "NO_PROXY": "127.0.0.1,localhost,::1"
+        },
+        "ready_check": {
+          "type": "cli-version",
+          "target": "--version",
+          "interval_ms": 60000,
+          "timeout_ms": 5000
+        },
+        "startup_timeout_ms": 15000,
+        "shutdown_grace_ms": 5000,
+        "encoding": "utf-8"
+      },
+      "capabilities": ["planning", "decomposition", "acceptance-review"],
+      "skills": [
+        {
+          "skill_id": "plan.decompose",
+          "name": "Goal Decomposition",
+          "description": "Splits a user goal into a bounded task DAG.",
+          "input_schema": {
+            "type": "object",
+            "required": ["goal"],
+            "properties": { "goal": { "type": "string" } }
+          },
+          "output_schema": {
+            "type": "object",
+            "required": ["plan_steps"],
+            "properties": { "plan_steps": { "type": "array" } }
+          },
+          "idempotent": true,
+          "supports_streaming": false,
+          "supports_input_required": true,
+          "estimated_duration_sec": 30,
+          "danger_level": "L0_READ_ONLY",
+          "allowed_mcp_tools": ["gateway.artifact_read"]
+        }
+      ],
+      "auth": {
+        "type": "none",
+        "credential_ref": null,
+        "header_name": null
+      },
+      "timeouts": {
+        "default_task_timeout_ms": 180000,
+        "max_task_timeout_ms": 600000,
+        "heartbeat_interval_ms": 10000,
+        "heartbeat_miss_limit": 3
+      },
+      "concurrency": {
+        "max_concurrent_tasks": 1,
+        "queue_policy": "wait",
+        "rate_limit_per_min": 10
+      },
+      "path_policy": {
+        "allowed_read_paths": ["d:\\Desktop\\学习\\gemini"],
+        "allowed_write_paths": ["d:\\Desktop\\学习\\gemini\\data\\staging"],
+        "denied_paths": ["C:\\Windows"],
+        "symlink_policy": "deny"
+      },
+      "danger_level": "L0_READ_ONLY",
+      "approval_policy": {
+        "require_approval_from_level": "L2_EXEC_LOCAL",
+        "auto_approve_skills": ["plan.decompose"]
+      },
+      "context_budget": {
+        "max_input_tokens": 16000,
+        "max_input_bytes": 65536,
+        "max_artifact_count": 8,
+        "allow_raw_files": false
+      }
+    },
+    {
+      "schema_version": "1.0.0",
+      "agent_id": "tpl-worker-http",
+      "name": "[TEMPLATE] Local HTTP API Agent",
+      "version": "0.1.0",
+      "description": "Template showing an existing local HTTP service bound to 127.0.0.1.",
+      "role": "worker",
+      "enabled": false,
+      "adapter_type": "http-api",
+      "location": {
+        "host": "127.0.0.1",
+        "working_dir": "d:\\Desktop\\学习\\gemini",
+        "executable_path": null,
+        "endpoint_url": "http://127.0.0.1:18801",
+        "named_pipe": null,
+        "watch_dirs": null
+      },
+      "startup": {
+        "mode": "external-managed",
+        "command": null,
+        "args": [],
+        "shell_wrapper": "none",
+        "env_allowlist": ["SystemRoot", "TEMP", "TMP"],
+        "env_overrides": {},
+        "ready_check": {
+          "type": "http-get",
+          "target": "/health",
+          "expected_status": 200,
+          "interval_ms": 15000,
+          "timeout_ms": 3000
+        },
+        "startup_timeout_ms": 10000,
+        "shutdown_grace_ms": 5000,
+        "encoding": "utf-8"
+      },
+      "capabilities": ["design", "architecture", "spec-authoring"],
+      "skills": [
+        {
+          "skill_id": "design.propose",
+          "name": "Produce Technical Proposal",
+          "description": "Generates structured design specification from task requirements.",
+          "input_schema": {
+            "type": "object",
+            "required": ["problem_statement"],
+            "properties": { "problem_statement": { "type": "string" } }
+          },
+          "output_schema": {
+            "type": "object",
+            "required": ["summary", "design_markdown"],
+            "properties": {
+              "summary": { "type": "string" },
+              "design_markdown": { "type": "string" }
+            }
+          },
+          "idempotent": true,
+          "supports_streaming": true,
+          "supports_input_required": true,
+          "estimated_duration_sec": 60,
+          "danger_level": "L0_READ_ONLY",
+          "allowed_mcp_tools": []
+        }
+      ],
+      "auth": {
+        "type": "bearer-env",
+        "credential_ref": "TPL_HTTP_AGENT_TOKEN",
+        "header_name": "Authorization"
+      },
+      "timeouts": {
+        "default_task_timeout_ms": 300000,
+        "max_task_timeout_ms": 900000,
+        "heartbeat_interval_ms": 10000,
+        "heartbeat_miss_limit": 3
+      },
+      "concurrency": {
+        "max_concurrent_tasks": 2,
+        "queue_policy": "wait",
+        "rate_limit_per_min": 20
+      },
+      "path_policy": {
+        "allowed_read_paths": ["d:\\Desktop\\学习\\gemini"],
+        "allowed_write_paths": ["d:\\Desktop\\学习\\gemini\\data\\staging"],
+        "denied_paths": ["C:\\Windows"],
+        "symlink_policy": "deny"
+      },
+      "danger_level": "L0_READ_ONLY",
+      "approval_policy": {
+        "require_approval_from_level": "L2_EXEC_LOCAL",
+        "auto_approve_skills": ["design.propose"]
+      },
+      "context_budget": {
+        "max_input_tokens": 24000,
+        "max_input_bytes": 131072,
+        "max_artifact_count": 10,
+        "allow_raw_files": false
+      }
+    },
+    {
+      "schema_version": "1.0.0",
+      "agent_id": "tpl-worker-mcp",
+      "name": "[TEMPLATE] MCP-Enabled Local Agent",
+      "version": "0.1.0",
+      "description": "Template showing a local agent exposing or consuming MCP over stdio/localhost HTTP.",
+      "role": "worker",
+      "enabled": false,
+      "adapter_type": "mcp-agent",
+      "location": {
+        "host": "127.0.0.1",
+        "working_dir": "d:\\Desktop\\学习\\gemini",
+        "executable_path": "C:\\Program Files\\nodejs\\node.exe",
+        "endpoint_url": null,
+        "named_pipe": null,
+        "watch_dirs": null
+      },
+      "startup": {
+        "mode": "daemon",
+        "command": "C:\\Program Files\\nodejs\\node.exe",
+        "args": ["<REPLACE_WITH_MCP_SERVER_ENTRYPOINT>"],
+        "shell_wrapper": "none",
+        "env_allowlist": ["SystemRoot", "ComSpec", "TEMP", "TMP", "PATHEXT", "PATH"],
+        "env_overrides": {
+          "NO_PROXY": "127.0.0.1,localhost,::1"
+        },
+        "ready_check": {
+          "type": "mcp-ping",
+          "target": "tools/list",
+          "interval_ms": 30000,
+          "timeout_ms": 5000
+        },
+        "startup_timeout_ms": 15000,
+        "shutdown_grace_ms": 5000,
+        "encoding": "utf-8"
+      },
+      "capabilities": ["code-review", "patch-generation", "mcp-tools"],
+      "skills": [
+        {
+          "skill_id": "code.review_or_patch",
+          "name": "Implement or Review Patch",
+          "description": "Produces a unified diff patch or structured review findings.",
+          "input_schema": {
+            "type": "object",
+            "required": ["plan_artifact_id"],
+            "properties": { "plan_artifact_id": { "type": "string" } }
+          },
+          "output_schema": {
+            "type": "object",
+            "required": ["verdict", "findings"],
+            "properties": {
+              "verdict": { "type": "string", "enum": ["approved", "changes_requested", "patched"] },
+              "findings": { "type": "array" }
+            }
+          },
+          "idempotent": false,
+          "supports_streaming": false,
+          "supports_input_required": false,
+          "estimated_duration_sec": 90,
+          "danger_level": "L1_WORKSPACE_WRITE",
+          "allowed_mcp_tools": ["gateway.artifact_read", "gateway.workspace_read"]
+        }
+      ],
+      "auth": {
+        "type": "none",
+        "credential_ref": null,
+        "header_name": null
+      },
+      "timeouts": {
+        "default_task_timeout_ms": 300000,
+        "max_task_timeout_ms": 900000,
+        "heartbeat_interval_ms": 15000,
+        "heartbeat_miss_limit": 3
+      },
+      "concurrency": {
+        "max_concurrent_tasks": 1,
+        "queue_policy": "wait",
+        "rate_limit_per_min": 15
+      },
+      "path_policy": {
+        "allowed_read_paths": ["d:\\Desktop\\学习\\gemini"],
+        "allowed_write_paths": ["d:\\Desktop\\学习\\gemini\\data\\staging"],
+        "denied_paths": ["C:\\Windows"],
+        "symlink_policy": "deny"
+      },
+      "danger_level": "L1_WORKSPACE_WRITE",
+      "approval_policy": {
+        "require_approval_from_level": "L2_EXEC_LOCAL",
+        "auto_approve_skills": []
+      },
+      "context_budget": {
+        "max_input_tokens": 24000,
+        "max_input_bytes": 131072,
+        "max_artifact_count": 10,
+        "allow_raw_files": false
+      }
+    },
+    {
+      "schema_version": "1.0.0",
+      "agent_id": "tpl-worker-folder",
+      "name": "[TEMPLATE] Watched-Folder Drop Agent",
+      "version": "0.1.0",
+      "description": "Template showing a closed/legacy local agent communicating strictly through inbox/outbox Windows directories.",
+      "role": "worker",
+      "enabled": false,
+      "adapter_type": "watch-folder",
+      "location": {
+        "host": "127.0.0.1",
+        "working_dir": "d:\\Desktop\\学习\\gemini\\data\\watch\\tpl-worker-folder",
+        "executable_path": null,
+        "endpoint_url": null,
+        "named_pipe": null,
+        "watch_dirs": {
+          "inbox_dir": "d:\\Desktop\\学习\\gemini\\data\\watch\\tpl-worker-folder\\inbox",
+          "outbox_dir": "d:\\Desktop\\学习\\gemini\\data\\watch\\tpl-worker-folder\\outbox",
+          "processing_dir": "d:\\Desktop\\学习\\gemini\\data\\watch\\tpl-worker-folder\\processing",
+          "error_dir": "d:\\Desktop\\学习\\gemini\\data\\watch\\tpl-worker-folder\\error"
+        }
+      },
+      "startup": {
+        "mode": "external-managed",
+        "command": null,
+        "args": [],
+        "shell_wrapper": "none",
+        "env_allowlist": ["SystemRoot", "TEMP", "TMP"],
+        "env_overrides": {},
+        "ready_check": {
+          "type": "folder-writable",
+          "target": "d:\\Desktop\\学习\\gemini\\data\\watch\\tpl-worker-folder\\inbox",
+          "interval_ms": 30000,
+          "timeout_ms": 3000
+        },
+        "startup_timeout_ms": 5000,
+        "shutdown_grace_ms": 3000,
+        "encoding": "utf-8"
+      },
+      "capabilities": ["document-processing", "batch-file-transform"],
+      "skills": [
+        {
+          "skill_id": "folder.process_bundle",
+          "name": "Process Dropped Task Bundle",
+          "description": "Consumes an atomic JSON+artifact bundle in inbox and writes result bundle to outbox.",
+          "input_schema": {
+            "type": "object",
+            "required": ["instruction"],
+            "properties": { "instruction": { "type": "string" } }
+          },
+          "output_schema": {
+            "type": "object",
+            "required": ["status", "output_files"],
+            "properties": {
+              "status": { "type": "string" },
+              "output_files": { "type": "array", "items": { "type": "string" } }
+            }
+          },
+          "idempotent": true,
+          "supports_streaming": false,
+          "supports_input_required": false,
+          "estimated_duration_sec": 120,
+          "danger_level": "L1_WORKSPACE_WRITE",
+          "allowed_mcp_tools": []
+        }
+      ],
+      "auth": {
+        "type": "hmac-local",
+        "credential_ref": "TPL_FOLDER_HMAC_KEY",
+        "header_name": null
+      },
+      "timeouts": {
+        "default_task_timeout_ms": 300000,
+        "max_task_timeout_ms": 1800000,
+        "heartbeat_interval_ms": 15000,
+        "heartbeat_miss_limit": 4
+      },
+      "concurrency": {
+        "max_concurrent_tasks": 1,
+        "queue_policy": "wait",
+        "rate_limit_per_min": 6
+      },
+      "path_policy": {
+        "allowed_read_paths": ["d:\\Desktop\\学习\\gemini\\data\\watch\\tpl-worker-folder\\inbox"],
+        "allowed_write_paths": ["d:\\Desktop\\学习\\gemini\\data\\watch\\tpl-worker-folder\\outbox"],
+        "denied_paths": ["C:\\Windows"],
+        "symlink_policy": "deny"
+      },
+      "danger_level": "L1_WORKSPACE_WRITE",
+      "approval_policy": {
+        "require_approval_from_level": "L2_EXEC_LOCAL",
+        "auto_approve_skills": []
+      },
+      "context_budget": {
+        "max_input_tokens": 8000,
+        "max_input_bytes": 32768,
+        "max_artifact_count": 4,
+        "allow_raw_files": true
+      }
+    }
+  ]
+}

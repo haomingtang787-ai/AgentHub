@@ -1,0 +1,28 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+*.zip
+*.exe
+
+# Local Runtime State, Databases, Logs & Staging
+data/
+data-verify*/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.log
+*.pid
+*.pid.json
+
+# Secrets & Environment
+.env
+.env.*
+*.pem
+*.key
+
+# OS / IDE Artifacts
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vscode/
+.idea/

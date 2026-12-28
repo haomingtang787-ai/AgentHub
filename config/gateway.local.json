@@ -1,0 +1,57 @@
+{
+  "schema_version": "1.0.0",
+  "bind": {
+    "host": "127.0.0.1",
+    "port": 18790,
+    "mcp_http_port": 18791,
+    "allow_non_loopback": false
+  },
+  "storage": {
+    "data_dir": "./data",
+    "sqlite_path": "./data/gateway.sqlite",
+    "artifact_vault_dir": "./data/artifacts",
+    "staging_dir": "./data/staging",
+    "logs_dir": "./data/logs",
+    "pid_file": "./data/gateway.pid.json"
+  },
+  "windows": {
+    "proxy_bypass_hosts": ["127.0.0.1", "localhost", "::1"],
+    "default_env_allowlist": ["SystemRoot", "ComSpec", "TEMP", "TMP", "PATHEXT", "PATH"],
+    "force_utf8_env": {
+      "PYTHONUTF8": "1",
+      "PYTHONIOENCODING": "utf-8",
+      "NO_PROXY": "127.0.0.1,localhost,::1"
+    },
+    "enforce_ntfs_user_only_acl": true,
+    "process_kill_grace_ms": 3000
+  },
+  "orchestrator": {
+    "max_call_depth": 4,
+    "max_tasks_per_root": 20,
+    "lease_ttl_ms": 30000,
+    "watchdog_interval_ms": 5000,
+    "default_approval_timeout_ms": 600000,
+    "default_input_wait_timeout_ms": 900000
+  },
+  "security": {
+    "default_require_approval_from_level": "L2_EXEC_LOCAL",
+    "allow_external_network_by_default": false,
+    "redact_secret_patterns": true,
+    "denied_global_paths": [
+      "C:\\Windows",
+      "C:\\Program Files",
+      "C:\\Program Files (x86)",
+      "%USERPROFILE%\\.ssh",
+      "%USERPROFILE%\\.aws",
+      "%USERPROFILE%\\.azure",
+      "%USERPROFILE%\\.gnupg"
+    ]
+  },
+  "logging": {
+    "level": "info",
+    "format": "jsonl",
+    "encoding": "utf-8",
+    "max_file_bytes": 10485760,
+    "max_files": 5
+  }
+}

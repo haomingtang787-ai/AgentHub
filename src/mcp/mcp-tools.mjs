@@ -1,0 +1,444 @@
+import fs from 'node:fs';
+import crypto from 'node:crypto';
+import { PermissionError } from '../core/permission-service.mjs';
+
+export const MCP_TOOL_DEFINITIONS = [
+  {
+    name: 'gateway_list_agents',
+    description: 'List registered local agents and their declared capabilities/skills (no credentials or private internals).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        capability: { type: 'string' },
+        role: { type: 'string', enum: ['master', 'worker', 'hybrid'] },
+      },
+    },
+  },
+  {
+    name: 'gateway_artifact_list',
+    description: 'List artifacts visible within the current task trace.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    name: 'gateway_artifact_read',
+    description: 'Read a verified artifact from the local Artifact Vault by artifact_id (enforces scope & SHA-256).',
+    inputSchema: {
+      type: 'object',
+      required: ['artifact_id'],
+      properties: {
+        artifact_id: { type: 'string' },
+        max_chars: { type: 'integer', minimum: 100, maximum: 65536 },
+      },
+    },
+  },
+  {
+    name: 'gateway_workspace_read',
+    description: 'Read a text file inside the allowed workspace paths (canonical Windows path checked).',
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        path: { type: 'string' },
+        max_chars: { type: 'integer', minimum: 100, maximum: 65536 },
+      },
+    },
+  },
+  {
+    name: 'gateway_task_status',
+    description: 'Inspect status and artifact references of tasks inside the same trace.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'gateway_ask_agent',
+    description: 'Call another local agent directly (e.g. "codex", "agy", or "claude") with a focused subtask/question and receive their verified reply. All calls are audited, depth-limited, and streamed to the group chat.',
+    inputSchema: {
+      type: 'object',
+      required: ['target_agent_id', 'prompt'],
+      properties: {
+        target_agent_id: { type: 'string', description: 'Target agent id or alias (e.g. codex, agy, claude)' },
+        prompt: { type: 'string', description: 'Focused question, code review request, or subtask for the target agent' },
+        reason: { type: 'string', description: 'Brief reason for delegating to this agent' },
+      },
+    },
+  },
+  {
+    name: 'gateway_ask_agents',
+    description: 'Call 2 or more local agents IN PARALLEL (e.g. codex and agy at the same time) for discussion, division of labor, or parallel review. Strongly preferred over serial gateway_ask_agent calls when consulting multiple teammates.',
+    inputSchema: {
+      type: 'object',
+      required: ['calls'],
+      properties: {
+        calls: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 4,
+          items: {
+            type: 'object',
+            required: ['target_agent_id', 'prompt'],
+            properties: {
+              target_agent_id: { type: 'string' },
+              prompt: { type: 'string' },
+              reason: { type: 'string' },
+            },
+          },
+        },
+      },
+    },
+  },
+];
+
+function normalizeToolName(name) {
+  return String(name || '').replace(/\./g, '_');
+}
+
+export class McpToolHub {
+  constructor({ registryService, taskService, artifactStore, permissionService, eventBus, logger }) {
+    this.registryService = registryService;
+    this.taskService = taskService;
+    this.artifactStore = artifactStore;
+    this.permissionService = permissionService;
+    this.eventBus = eventBus;
+    this.logger = logger;
+    // Active per-task scoped tokens: token -> { taskId, agentId, traceId, roomId, roundId, allowedTools, allowedReadPaths, deniedPaths, symlinkPolicy }
+    this.activeSessions = new Map();
+    this.askAgentHandler = null;
+  }
+
+  setAskAgentHandler(fn) {
+    this.askAgentHandler = fn;
+  }
+
+  mintTaskSession({ task, agentCard, skill, roomId = null, roundId = null, extraReadPaths = [] }) {
+    const token = crypto.randomBytes(24).toString('hex');
+    const rawTools = [
+      ...(skill?.allowed_mcp_tools || []),
+      ...(task.required_permissions?.allowed_mcp_tools || []),
+    ];
+    // Store normalized underscore names (MCP spec compliant) while remaining compatible with dot notation
+    const allowedTools = new Set(rawTools.map(normalizeToolName));
+    if (allowedTools.has('gateway_ask_agent')) {
+      allowedTools.add('gateway_ask_agents');
+    }
+    const session = {
+      token,
+      taskId: task.task_id,
+      agentId: agentCard.agent_id,
+      traceId: task.trace_id,
+      roomId,
+      roundId,
+      allowedTools,
+      allowedReadPaths: [
+        ...(agentCard.path_policy?.allowed_read_paths || []),
+        ...(task.required_permissions?.read_paths || []),
+        ...extraReadPaths,
+      ],
+      deniedPaths: agentCard.path_policy?.denied_paths || [],
+      symlinkPolicy: agentCard.path_policy?.symlink_policy || 'deny',
+    };
+    this.activeSessions.set(token, session);
+    return session;
+  }
+
+  revokeTaskSession(token) {
+    if (token) this.activeSessions.delete(token);
+  }
+
+  authenticate(token) {
+    if (!token) return null;
+    return this.activeSessions.get(token) || null;
+  }
+
+  listToolsForSession(session) {
+    if (!session) return [];
+    return MCP_TOOL_DEFINITIONS.filter((t) => session.allowedTools.has(t.name));
+  }
+
+  async invokeTool(session, toolName, args = {}) {
+    if (!session) {
+      throw new PermissionError('MCP_UNAUTHORIZED', 'Invalid or expired task MCP session token');
+    }
+
+    const normName = normalizeToolName(toolName);
+    if (!session.allowedTools.has(normName)) {
+      this.permissionService.audit({
+        traceId: session.traceId,
+        taskId: session.taskId,
+        actorId: session.agentId,
+        action: 'mcp.tools_call',
+        resource: normName,
+        decision: 'deny',
+        reason: `Tool "${toolName}" is not permitted for task ${session.taskId}`,
+      });
+      throw new PermissionError('MCP_TOOL_FORBIDDEN', `Tool "${toolName}" is not permitted for this task`);
+    }
+
+    let resultObj;
+    if (normName === 'gateway_list_agents') {
+      const agents = this.registryService.listAgents({
+        enabledOnly: true,
+        capability: args.capability || null,
+        role: args.role || null,
+      });
+      resultObj = {
+        agents: agents.map((a) => ({
+          agent_id: a.agent_id,
+          name: a.name,
+          role: a.role,
+          adapter_type: a.adapter_type,
+          health_status: a.health_status,
+          danger_level: a.danger_level,
+          capabilities: a.card.capabilities,
+          skills: a.card.skills.map((s) => ({
+            skill_id: s.skill_id,
+            name: s.name,
+            description: s.description,
+            danger_level: s.danger_level,
+            idempotent: s.idempotent,
+          })),
+        })),
+      };
+    } else if (normName === 'gateway_artifact_list') {
+      const all = this.artifactStore.listByTrace(session.traceId);
+      const visible = all.filter((art) =>
+        this.artifactStore.canRead(art, { actorId: session.agentId, actorTraceId: session.traceId })
+      );
+      resultObj = {
+        artifacts: visible.map((a) => ({
+          artifact_id: a.artifact_id,
+          task_id: a.task_id,
+          name: a.name,
+          kind: a.kind,
+          mime_type: a.mime_type,
+          byte_size: a.byte_size,
+          sha256: a.sha256,
+          producer_agent_id: a.producer_agent_id,
+          summary: a.summary,
+        })),
+      };
+    } else if (normName === 'gateway_artifact_read') {
+      const maxChars = Math.min(65536, Math.max(100, Number(args.max_chars) || 16384));
+      const art = this.artifactStore.readArtifact(args.artifact_id, {
+        actorId: session.agentId,
+        actorTraceId: session.traceId,
+        taskId: session.taskId,
+      });
+      const truncated = art.text.length > maxChars;
+      resultObj = {
+        artifact_id: art.metadata.artifact_id,
+        name: art.metadata.name,
+        sha256: art.metadata.sha256,
+        byte_size: art.metadata.byte_size,
+        truncated,
+        content: truncated ? `${art.text.slice(0, maxChars)}\n...[TRUNCATED]` : art.text,
+      };
+    } else if (normName === 'gateway_workspace_read') {
+      const maxChars = Math.min(65536, Math.max(100, Number(args.max_chars) || 16384));
+      const canonical = this.permissionService.checkPathAccess({
+        actorId: session.agentId,
+        traceId: session.traceId,
+        taskId: session.taskId,
+        rawPath: args.path,
+        mode: 'read',
+        allowedPaths: session.allowedReadPaths,
+        deniedPaths: session.deniedPaths,
+        symlinkPolicy: session.symlinkPolicy,
+        allowNonExistent: false,
+      });
+      const raw = fs.readFileSync(canonical, 'utf8');
+      const redacted = this.permissionService.redactText({
+        text: raw,
+        traceId: session.traceId,
+        taskId: session.taskId,
+        actorId: session.agentId,
+      });
+      const truncated = redacted.text.length > maxChars;
+      resultObj = {
+        path: canonical,
+        byte_size: Buffer.byteLength(raw, 'utf8'),
+        redacted_secrets: redacted.count,
+        truncated,
+        content: truncated ? `${redacted.text.slice(0, maxChars)}\n...[TRUNCATED]` : redacted.text,
+      };
+    } else if (normName === 'gateway_task_status') {
+      if (args.task_id) {
+        const t = this.taskService.getTask(args.task_id);
+        if (!t || t.trace_id !== session.traceId) {
+          throw new PermissionError('TASK_SCOPE_DENIED', `Task ${args.task_id} is not accessible from current trace`);
+        }
+        resultObj = {
+          task_id: t.task_id,
+          status: t.status,
+          assigned_agent_id: t.assigned_agent_id,
+          skill_id: t.skill_id,
+          output_artifact_refs: t.output_artifact_refs,
+          current_step: t.current_step,
+        };
+      } else {
+        const tasks = this.taskService.listTasks({ traceId: session.traceId, limit: 50 });
+        resultObj = {
+          tasks: tasks.map((t) => ({
+            task_id: t.task_id,
+            parent_task_id: t.parent_task_id,
+            status: t.status,
+            assigned_agent_id: t.assigned_agent_id,
+            skill_id: t.skill_id,
+            output_artifact_refs: t.output_artifact_refs,
+          })),
+        };
+      }
+    } else if (normName === 'gateway_ask_agent') {
+      if (!this.askAgentHandler) {
+        throw new Error('Cross-agent ask_agent handler is not registered');
+      }
+      const target = String(args.target_agent_id || '').trim();
+      const prompt = String(args.prompt || '').trim();
+      if (!target || !prompt) {
+        throw new Error('gateway_ask_agent requires non-empty target_agent_id and prompt');
+      }
+      resultObj = await this.askAgentHandler({
+        session,
+        targetAgentId: target,
+        prompt,
+        reason: String(args.reason || '').trim(),
+      });
+    } else if (normName === 'gateway_ask_agents') {
+      if (!this.askAgentHandler) {
+        throw new Error('Cross-agent ask_agent handler is not registered');
+      }
+      const calls = Array.isArray(args.calls) ? args.calls.slice(0, 4) : [];
+      if (calls.length === 0) {
+        throw new Error('gateway_ask_agents requires a non-empty calls array');
+      }
+      const settled = await Promise.allSettled(
+        calls.map((c) => {
+          const target = String(c?.target_agent_id || '').trim();
+          const prompt = String(c?.prompt || '').trim();
+          if (!target || !prompt) {
+            return Promise.reject(new Error('Each call requires target_agent_id and prompt'));
+          }
+          return this.askAgentHandler({
+            session,
+            targetAgentId: target,
+            prompt,
+            reason: String(c?.reason || '').trim(),
+          });
+        })
+      );
+      resultObj = {
+        ok: settled.some((s) => s.status === 'fulfilled'),
+        results: settled.map((s, idx) =>
+          s.status === 'fulfilled'
+            ? s.value
+            : { ok: false, target_agent_id: calls[idx]?.target_agent_id || 'unknown', error: s.reason?.message || 'Failed' }
+        ),
+      };
+    } else {
+      throw new Error(`Unknown MCP tool: ${toolName}`);
+    }
+
+    this.eventBus.emit({
+      traceId: session.traceId,
+      taskId: session.taskId,
+      eventType: 'mcp.tool_called',
+      actorType: 'worker_agent',
+      actorId: session.agentId,
+      payload: { tool: normName },
+    });
+
+    return resultObj;
+  }
+
+  /**
+   * Handles a standard JSON-RPC 2.0 MCP message (initialize, ping, tools/list, tools/call).
+   */
+  async handleJsonRpc(rpcMsg, token) {
+    const id = rpcMsg?.id ?? null;
+    const method = rpcMsg?.method;
+    const params = rpcMsg?.params || {};
+
+    if (!rpcMsg || rpcMsg.jsonrpc !== '2.0' || typeof method !== 'string') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request' },
+      };
+    }
+
+    if (method === 'initialize') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: '2025-03-26',
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: 'local-agent-gateway-mcp', version: '0.1.0' },
+        },
+      };
+    }
+
+    if (method === 'notifications/initialized') {
+      return null; // Notification: no JSON-RPC response required
+    }
+
+    if (method === 'ping') {
+      return { jsonrpc: '2.0', id, result: {} };
+    }
+
+    const session = this.authenticate(token);
+    if (!session) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32001, message: 'MCP_UNAUTHORIZED: missing or invalid task session token' },
+      };
+    }
+
+    if (method === 'tools/list') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: { tools: this.listToolsForSession(session) },
+      };
+    }
+
+    if (method === 'tools/call') {
+      const toolName = params.name;
+      const toolArgs = params.arguments || {};
+      try {
+        const data = await this.invokeTool(session, toolName, toolArgs);
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(data) }],
+            structuredContent: data,
+            isError: false,
+          },
+        };
+      } catch (err) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify({ error: err.code || 'TOOL_ERROR', message: err.message }) }],
+            isError: true,
+          },
+        };
+      }
+    }
+
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32601, message: `Method not found: ${method}` },
+    };
+  }
+}

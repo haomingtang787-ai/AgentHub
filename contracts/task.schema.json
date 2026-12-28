@@ -1,0 +1,247 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local-agent-gateway.localhost/schemas/task.schema.json",
+  "title": "Unified A2A-Style Task Contract",
+  "description": "Canonical durable task unit persisted in SQLite and coordinated by the Central Orchestrator.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "task_id",
+    "root_task_id",
+    "trace_id",
+    "idempotency_key",
+    "goal",
+    "acceptance_criteria",
+    "input_refs",
+    "assigned_agent_id",
+    "skill_id",
+    "requester_agent_id",
+    "dependencies",
+    "status",
+    "priority",
+    "retry_policy",
+    "deadline_at",
+    "required_permissions",
+    "current_step",
+    "output_artifact_refs",
+    "call_depth",
+    "call_chain",
+    "version",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "task_id": {
+      "type": "string",
+      "pattern": "^tsk_[0-9A-Za-z_-]{12,48}$"
+    },
+    "parent_task_id": {
+      "type": ["string", "null"],
+      "pattern": "^tsk_[0-9A-Za-z_-]{12,48}$"
+    },
+    "root_task_id": {
+      "type": "string",
+      "pattern": "^tsk_[0-9A-Za-z_-]{12,48}$"
+    },
+    "trace_id": {
+      "type": "string",
+      "pattern": "^trc_[0-9A-Za-z_-]{12,48}$"
+    },
+    "span_id": {
+      "type": "string",
+      "pattern": "^spn_[0-9A-Za-z_-]{8,32}$"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128,
+      "description": "Unique key scoped to root_task_id (or global for root tasks) preventing duplicate execution."
+    },
+    "goal": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "acceptance_criteria": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["criterion_id", "description", "check_type", "required"],
+        "properties": {
+          "criterion_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "description": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "check_type": {
+            "type": "string",
+            "enum": ["schema-valid", "artifact-exists", "command-exit-zero", "master-review", "human-signoff"]
+          },
+          "check_params": { "type": "object", "additionalProperties": true },
+          "required": { "type": "boolean" },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "passed", "failed", "skipped"],
+            "default": "pending"
+          }
+        }
+      }
+    },
+    "input_refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ref_type", "ref_id", "access_mode"],
+        "properties": {
+          "ref_type": {
+            "type": "string",
+            "enum": ["artifact", "context_pack", "inline_json", "workspace_path"]
+          },
+          "ref_id": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
+          "access_mode": { "type": "string", "enum": ["ro", "rw"] },
+          "summary": { "type": "string", "maxLength": 500 }
+        }
+      }
+    },
+    "input_payload": {
+      "type": ["object", "null"],
+      "description": "Structured JSON arguments validated against assigned skill's input_schema."
+    },
+    "assigned_agent_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{1,62}$"
+    },
+    "skill_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9._-]{1,63}$"
+    },
+    "requester_agent_id": {
+      "type": "string",
+      "description": "Either 'user', 'orchestrator', or an agent_id."
+    },
+    "dependencies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["depends_on_task_id", "condition"],
+        "properties": {
+          "depends_on_task_id": { "type": "string", "pattern": "^tsk_[0-9A-Za-z_-]{12,48}$" },
+          "condition": { "type": "string", "enum": ["completed", "any-terminal"] },
+          "artifact_roles": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Optional filter specifying which output artifacts to forward via Context Service."
+          }
+        }
+      }
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "submitted",
+        "working",
+        "input-required",
+        "waiting-approval",
+        "completed",
+        "failed",
+        "canceled"
+      ]
+    },
+    "schedule_state": {
+      "type": "string",
+      "enum": ["waiting_deps", "ready", "backoff", "active", "paused", "terminal"],
+      "description": "Internal scheduler sub-state; complements the 7 canonical A2A statuses."
+    },
+    "priority": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "default": 50
+    },
+    "retry_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_attempts", "backoff_strategy", "initial_delay_ms", "max_delay_ms", "retryable_error_codes"],
+      "properties": {
+        "max_attempts": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "backoff_strategy": { "type": "string", "enum": ["exponential", "fixed"] },
+        "initial_delay_ms": { "type": "integer", "minimum": 500, "maximum": 300000 },
+        "max_delay_ms": { "type": "integer", "minimum": 1000, "maximum": 1800000 },
+        "retryable_error_codes": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "attempt_count": { "type": "integer", "minimum": 0, "default": 0 },
+    "next_retry_at": { "type": ["string", "null"], "format": "date-time" },
+    "deadline_at": { "type": "string", "format": "date-time" },
+    "required_permissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["danger_level", "read_paths", "write_paths", "allowed_mcp_tools", "allow_network"],
+      "properties": {
+        "danger_level": {
+          "type": "string",
+          "enum": ["L0_READ_ONLY", "L1_WORKSPACE_WRITE", "L2_EXEC_LOCAL", "L3_SYSTEM_OR_NETWORK"]
+        },
+        "read_paths": { "type": "array", "items": { "type": "string" } },
+        "write_paths": { "type": "array", "items": { "type": "string" } },
+        "allowed_mcp_tools": { "type": "array", "items": { "type": "string" } },
+        "allow_network": { "type": "boolean", "default": false }
+      }
+    },
+    "current_step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step_index", "step_name", "progress_pct", "updated_at"],
+      "properties": {
+        "step_index": { "type": "integer", "minimum": 0 },
+        "step_name": { "type": "string", "maxLength": 200 },
+        "progress_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "detail": { "type": ["string", "null"], "maxLength": 1000 },
+        "updated_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "output_artifact_refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["artifact_id", "role", "sha256", "mime_type"],
+        "properties": {
+          "artifact_id": { "type": "string", "pattern": "^art_[0-9A-Za-z_-]{12,48}$" },
+          "role": { "type": "string", "maxLength": 64 },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "mime_type": { "type": "string" }
+        }
+      }
+    },
+    "context_pack_id": { "type": ["string", "null"] },
+    "checkpoint_json": { "type": ["object", "null"] },
+    "call_depth": { "type": "integer", "minimum": 0, "maximum": 8 },
+    "call_chain": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Ordered list of agent_ids from root to current task; enforces cycle prevention."
+    },
+    "last_error": {
+      "type": ["object", "null"],
+      "properties": {
+        "error_code": { "type": "string" },
+        "category": { "type": "string", "enum": ["transient", "permanent", "policy", "timeout", "schema", "crash"] },
+        "retryable": { "type": "boolean" },
+        "message": { "type": "string" }
+      }
+    },
+    "lease_owner": { "type": ["string", "null"] },
+    "lease_expires_at": { "type": ["string", "null"], "format": "date-time" },
+    "version": { "type": "integer", "minimum": 1 },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" }
+  }
+}

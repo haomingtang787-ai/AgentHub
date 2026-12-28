@@ -1,0 +1,36 @@
+{
+  "name": "local-agent-gateway-win",
+  "version": "1.0.0",
+  "description": "AgentHub - Windows-native Local Multi-Agent Collaboration Desktop & Gateway (A2A + MCP + SQLite)",
+  "type": "module",
+  "main": "desktop/main.cjs",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/haomingtang787-ai/AgentHub.git"
+  },
+  "agenthub": {
+    "github_repo": "haomingtang787-ai/AgentHub"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node src/main.mjs",
+    "desktop": "electron .",
+    "desktop:build": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-electron.ps1",
+    "desktop:install": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install-local.ps1",
+    "mcp:stdio": "node src/mcp/mcp-stdio-server.mjs",
+    "backup": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/backup-gateway.ps1",
+    "verify:stage0": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify-stage0.ps1",
+    "verify:stage1": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify-stage1-mvp.ps1",
+    "verify:stage4": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify-stage4.ps1",
+    "verify:perf": "node scripts/verify-perf-db.mjs",
+    "verify:live": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify-stage2-live.ps1",
+    "verify:all": "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"& .\\scripts\\verify-stage1-mvp.ps1; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & .\\scripts\\verify-stage4.ps1; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; node scripts/verify-perf-db.mjs\""
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^37.10.3"
+  }
+}
