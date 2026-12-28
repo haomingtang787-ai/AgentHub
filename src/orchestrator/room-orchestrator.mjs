@@ -21,6 +21,7 @@ export class RoomOrchestrator {
     db,
     config,
     roomService,
+    projectService = null,
     registryService,
     taskService,
     artifactStore,
@@ -35,6 +36,7 @@ export class RoomOrchestrator {
     this.db = db;
     this.config = config;
     this.roomService = roomService;
+    this.projectService = projectService;
     this.registryService = registryService;
     this.taskService = taskService;
     this.artifactStore = artifactStore;
@@ -53,8 +55,92 @@ export class RoomOrchestrator {
     // Active streaming turns for instant UI bubble display: taskId -> liveTurn
     this.liveTurns = new Map();
 
-    // Wire MCP `gateway.ask_agent` directly into RoomOrchestrator
+    // Wire MCP `gateway.ask_agent`, `gateway_set_team_roles`, and `gateway_update_project_charter`
     this.mcpToolHub.setAskAgentHandler((req) => this.handleMcpAskAgent(req));
+    this.mcpToolHub.setTeamRolesHandlerFn((req) => this.handleAgentSetTeamRoles(req));
+    this.mcpToolHub.setUpdateProjectCharterHandlerFn((req) => this.handleAgentUpdateProjectCharter(req));
+  }
+
+  async handleAgentSetTeamRoles({ session, roles, summary = '' }) {
+    const room = session.roomId ? this.roomService.getRoom(session.roomId) : this.roomService.ensureDefaultRoom();
+    if (!room) throw new Error('Active room not found');
+
+    let updatedProject = null;
+    if (room.project_id && this.projectService) {
+      updatedProject = this.projectService.updateProjectRoles(room.project_id, roles, {
+        actorId: session.agentId,
+        traceId: session.traceId,
+      });
+      if (summary) {
+        updatedProject = this.projectService.updateProjectCharter(
+          room.project_id,
+          { charter: { append_decision: `[@${session.agentId} 确认分工] ${summary}` } },
+          { actorId: session.agentId, traceId: session.traceId }
+        );
+      }
+    } else {
+      this.roomService.updateParticipantsRoles(
+        room.room_id,
+        roles.map((r) => ({
+          agent_id: r.agent_id,
+          role_hint: r.role_title || r.role_hint,
+          priority_rank: r.priority_rank,
+          enabled: r.enabled,
+        }))
+      );
+    }
+
+    const lines = roles.map((r) => {
+      const own = r.ownership_paths ? ` · 目录: \`${r.ownership_paths}\`` : '';
+      return `- **#${r.priority_rank || '-'} @${r.agent_id}** → 【${r.role_title || r.role_hint || '成员'}】${own}${r.responsibilities ? `（${r.responsibilities}）` : ''}`;
+    });
+    this.roomService.appendRoomMessage({
+      roomId: room.room_id,
+      roundId: session.roundId || 'rnd_roles',
+      traceId: session.traceId,
+      taskId: session.taskId,
+      senderType: 'system',
+      senderId: 'project_hub',
+      kind: 'chat',
+      content: `📋 **@${session.agentId} 已正式确认并锁定${updatedProject ? `项目「${updatedProject.name}」` : '本群'}分工契约**${summary ? `：${summary}` : ''}：\n${lines.join('\n')}`,
+    });
+
+    return {
+      ok: true,
+      scope: updatedProject ? 'project' : 'room',
+      project_id: updatedProject?.project_id || null,
+      roles: updatedProject ? updatedProject.roles : this.roomService.getRoom(room.room_id)?.participants,
+    };
+  }
+
+  async handleAgentUpdateProjectCharter({ session, patch = {} }) {
+    const room = session.roomId ? this.roomService.getRoom(session.roomId) : this.roomService.ensureDefaultRoom();
+    if (!room) throw new Error('Active room not found');
+    if (!room.project_id || !this.projectService) {
+      return {
+        ok: false,
+        message: '当前是独立对话（未归属项目），请引导用户先「新建项目」以启用跨对话项目章程持久化。',
+      };
+    }
+
+    const updated = this.projectService.updateProjectCharter(
+      room.project_id,
+      { charter: patch },
+      { actorId: session.agentId, traceId: session.traceId }
+    );
+    const changedKeys = Object.entries(patch).filter(([, v]) => v !== undefined && String(v).trim() !== '').map(([k]) => k);
+    this.roomService.appendRoomMessage({
+      roomId: room.room_id,
+      roundId: session.roundId || 'rnd_charter',
+      traceId: session.traceId,
+      taskId: session.taskId,
+      senderType: 'system',
+      senderId: 'project_hub',
+      kind: 'chat',
+      content: `📌 **@${session.agentId} 更新了项目「${updated.name}」章程**（当前阶段：**${updated.charter.stage}** · 更新字段：${changedKeys.join(', ') || 'charter'}），后续同项目新对话将自动继承。`,
+    });
+
+    return { ok: true, project_id: updated.project_id, charter: updated.charter };
   }
 
   getLiveTurns(roomId = null) {
@@ -602,14 +688,21 @@ export class RoomOrchestrator {
       if (protocol === 'claude-cli' || protocol === 'codex-cli') {
         collabHint = [
           `同群可协作成员：${others}。`,
-          `协作技巧：① 当你打算拉其他成员讨论分工、联合评审或分工干活时，先简短输出 1 句话告诉用户你的安排（如“收到，我先并行拉 @codex 和 @agy 对一下技术栈和分工”），再调用工具，避免用户干等看不到进度；② 同时咨询多位成员时，优先调用一次 \`gateway_ask_agents\` 并行询问（单人则用 \`gateway_ask_agent\`），不要串行一个个等；③ 也可以在回复末尾用 \`<<CALL @${agentCard.agent_id === 'claude' ? 'codex' : 'claude'}>>具体问题<</CALL>>\` 交棒。不需要协作时直接回答即可（剩余步数：${remainingHops}）。`,
+          `协作技巧：① 当你打算拉其他成员讨论分工、联合评审或分工干活时，先简短输出 1 句话告诉用户你的安排（如“收到，我先并行拉 @codex 和 @agy 对一下技术栈和分工”），再调用工具，避免用户干等看不到进度；② 同时咨询多位成员时，优先调用一次 \`gateway_ask_agents\` 并行询问（单人则用 \`gateway_ask_agent\`），不要串行一个个等；③ 当团队就岗位分工、目录归属或项目目标/技术栈/里程碑达成一致时，直接调用 \`gateway_set_team_roles\` 和 \`gateway_update_project_charter\` 写入项目章程持久化，确保后续开启新对话也不会遗忘；④ 也可以在回复末尾用 \`<<CALL @${agentCard.agent_id === 'claude' ? 'codex' : 'claude'}>>具体问题<</CALL>>\` 交棒。不需要协作时直接回答即可（剩余步数：${remainingHops}）。`,
         ].join('\n');
       } else {
-        collabHint = `需要同群其他成员（${others}）补充或把关时，可在回复末尾附 \`<<CALL @claude>>具体问题<</CALL>>\` 交棒；不需要就直接回答（剩余步数：${remainingHops}）。`;
+        collabHint = [
+          `需要同群其他成员（${others}）补充或把关时，可在回复末尾附 \`<<CALL @claude>>具体问题<</CALL>>\` 交棒；不需要就直接回答（剩余步数：${remainingHops}）。`,
+          `若需要正式锁定团队分工或更新项目章程，可在回复末尾附 \`<<SET_ROLES>>{"roles":[{"agent_id":"claude","role_title":"架构师","priority_rank":1,"ownership_paths":"src/core"}]}<</SET_ROLES>>\` 或 \`<<UPDATE_CHARTER>>{"goal":"...","stack":"...","stage":"..."}<</UPDATE_CHARTER>>\`。`,
+        ].join('\n');
       }
     }
 
+    const project = room.project_id && this.projectService ? this.projectService.getProject(room.project_id) : null;
+    const charterBlock = project ? this.projectService.buildCharterPromptBlock(project) : '';
+
     const parts = [
+      charterBlock,
       `你是本机多 Agent 群聊「${room.title}」中的 @${agentCard.agent_id}，当前在本群分配的角色与地位是：【${myRole}】（第 #${myRank} 顺位）。同群分工：${rosterNames}；关联工作区：${room.workspace_dir || this.config.workspace_root}。你原本的本机 Skills、插件和 MCP 工具全部正常保留。`,
       `对话风格：像平常在桌面端和用户直接聊天一样自然、真诚、高效，并紧扣你当前担任的【${myRole}】视角发言。打招呼或闲聊轻松回一两句即可（绝不机械报到“在线”或硬推项目菜单）；有具体需求或任务时，直奔主题、清晰可执行，写完文件后简要告知生成的文件和打开方式。`,
       collabHint,
@@ -1031,9 +1124,23 @@ export class RoomOrchestrator {
       return { ok: false, error: result.message, taskId, actualAgentId: agentId };
     }
 
-    // Parse any <<CALL @target>>...<</CALL>> handoff blocks cleanly
+    // Parse any <<CALL @target>>, <<SET_ROLES>>, <<UPDATE_CHARTER>> directives cleanly
     const rawReply = String(result.replyText || result.summary || '').trim();
-    const { cleanText, calls } = parseHandoffDirectives(rawReply);
+    const { cleanText, calls, setRoles, updateCharter } = parseHandoffDirectives(rawReply);
+
+    if (setRoles?.roles?.length) {
+      await this.handleAgentSetTeamRoles({
+        session: { roomId: liveRoom.room_id, roundId: roundState.roundId, traceId: roundState.traceId, taskId, agentId },
+        roles: setRoles.roles,
+        summary: setRoles.summary || '',
+      }).catch(() => {});
+    }
+    if (updateCharter) {
+      await this.handleAgentUpdateProjectCharter({
+        session: { roomId: liveRoom.room_id, roundId: roundState.roundId, traceId: roundState.traceId, taskId, agentId },
+        patch: updateCharter,
+      }).catch(() => {});
+    }
 
     // Extract real fenced ```diff / ```patch blocks into Artifact Vault (no longer attaching fake *-reply-*.md noise)
     const artifactRefs = this.extractPatchArtifacts({

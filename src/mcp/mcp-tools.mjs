@@ -93,6 +93,48 @@ export const MCP_TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    name: 'gateway_set_team_roles',
+    description: 'Commit agreed team roles, lead priority rank, and directory/file ownership boundaries into the current Project (persists across all threads in this project so teammates never forget their division of labor or overwrite each other).',
+    inputSchema: {
+      type: 'object',
+      required: ['roles'],
+      properties: {
+        roles: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 6,
+          items: {
+            type: 'object',
+            required: ['agent_id', 'role_title'],
+            properties: {
+              agent_id: { type: 'string', description: 'Agent id (claude, codex, agy)' },
+              role_title: { type: 'string', description: 'Short role title (e.g. 架构师, 主力程序员, 产品经理)' },
+              priority_rank: { type: 'integer', minimum: 1, maximum: 10 },
+              ownership_paths: { type: 'string', description: 'Comma-separated owned folders/files (e.g. src/core, src/server)' },
+              responsibilities: { type: 'string', description: 'Concise scope of responsibilities' },
+              enabled: { type: 'boolean' },
+            },
+          },
+        },
+        summary: { type: 'string', description: 'One-sentence summary of the team division decision' },
+      },
+    },
+  },
+  {
+    name: 'gateway_update_project_charter',
+    description: 'Update the persistent Project Charter (goal, tech stack, engineering rules, current milestone stage, or append a key architectural/handoff decision) so all future conversations in this Project inherit it automatically.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goal: { type: 'string', description: 'Project goal and scope' },
+        stack: { type: 'string', description: 'Agreed tech stack' },
+        rules: { type: 'string', description: 'Engineering conventions & file boundary rules' },
+        stage: { type: 'string', description: 'Current project phase (e.g. 立项规划, 架构设计, 并行开发, 联调验收)' },
+        append_decision: { type: 'string', description: 'Append a concise milestone/handoff decision without overwriting history' },
+      },
+    },
+  },
 ];
 
 function normalizeToolName(name) {
@@ -110,10 +152,20 @@ export class McpToolHub {
     // Active per-task scoped tokens: token -> { taskId, agentId, traceId, roomId, roundId, allowedTools, allowedReadPaths, deniedPaths, symlinkPolicy }
     this.activeSessions = new Map();
     this.askAgentHandler = null;
+    this.setTeamRolesHandler = null;
+    this.updateProjectCharterHandler = null;
   }
 
   setAskAgentHandler(fn) {
     this.askAgentHandler = fn;
+  }
+
+  setTeamRolesHandlerFn(fn) {
+    this.setTeamRolesHandler = fn;
+  }
+
+  setUpdateProjectCharterHandlerFn(fn) {
+    this.updateProjectCharterHandler = fn;
   }
 
   mintTaskSession({ task, agentCard, skill, roomId = null, roundId = null, extraReadPaths = [] }) {
@@ -121,11 +173,55 @@ export class McpToolHub {
     const rawTools = [
       ...(skill?.allowed_mcp_tools || []),
       ...(task.required_permissions?.allowed_mcp_tools || []),
-    ];
+      {
+    name: 'gateway_set_team_roles',
+    description: 'Commit agreed team roles, lead priority rank, and directory/file ownership boundaries into the current Project (persists across all threads in this project so teammates never forget their division of labor or overwrite each other).',
+    inputSchema: {
+      type: 'object',
+      required: ['roles'],
+      properties: {
+        roles: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 6,
+          items: {
+            type: 'object',
+            required: ['agent_id', 'role_title'],
+            properties: {
+              agent_id: { type: 'string', description: 'Agent id (claude, codex, agy)' },
+              role_title: { type: 'string', description: 'Short role title (e.g. 架构师, 主力程序员, 产品经理)' },
+              priority_rank: { type: 'integer', minimum: 1, maximum: 10 },
+              ownership_paths: { type: 'string', description: 'Comma-separated owned folders/files (e.g. src/core, src/server)' },
+              responsibilities: { type: 'string', description: 'Concise scope of responsibilities' },
+              enabled: { type: 'boolean' },
+            },
+          },
+        },
+        summary: { type: 'string', description: 'One-sentence summary of the team division decision' },
+      },
+    },
+  },
+  {
+    name: 'gateway_update_project_charter',
+    description: 'Update the persistent Project Charter (goal, tech stack, engineering rules, current milestone stage, or append a key architectural/handoff decision) so all future conversations in this Project inherit it automatically.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goal: { type: 'string', description: 'Project goal and scope' },
+        stack: { type: 'string', description: 'Agreed tech stack' },
+        rules: { type: 'string', description: 'Engineering conventions & file boundary rules' },
+        stage: { type: 'string', description: 'Current project phase (e.g. 立项规划, 架构设计, 并行开发, 联调验收)' },
+        append_decision: { type: 'string', description: 'Append a concise milestone/handoff decision without overwriting history' },
+      },
+    },
+  },
+];
     // Store normalized underscore names (MCP spec compliant) while remaining compatible with dot notation
     const allowedTools = new Set(rawTools.map(normalizeToolName));
     if (allowedTools.has('gateway_ask_agent')) {
       allowedTools.add('gateway_ask_agents');
+      allowedTools.add('gateway_set_team_roles');
+      allowedTools.add('gateway_update_project_charter');
     }
     const session = {
       token,
@@ -157,7 +253,49 @@ export class McpToolHub {
   }
 
   listToolsForSession(session) {
-    if (!session) return [];
+    if (!session) return [  {
+    name: 'gateway_set_team_roles',
+    description: 'Commit agreed team roles, lead priority rank, and directory/file ownership boundaries into the current Project (persists across all threads in this project so teammates never forget their division of labor or overwrite each other).',
+    inputSchema: {
+      type: 'object',
+      required: ['roles'],
+      properties: {
+        roles: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 6,
+          items: {
+            type: 'object',
+            required: ['agent_id', 'role_title'],
+            properties: {
+              agent_id: { type: 'string', description: 'Agent id (claude, codex, agy)' },
+              role_title: { type: 'string', description: 'Short role title (e.g. 架构师, 主力程序员, 产品经理)' },
+              priority_rank: { type: 'integer', minimum: 1, maximum: 10 },
+              ownership_paths: { type: 'string', description: 'Comma-separated owned folders/files (e.g. src/core, src/server)' },
+              responsibilities: { type: 'string', description: 'Concise scope of responsibilities' },
+              enabled: { type: 'boolean' },
+            },
+          },
+        },
+        summary: { type: 'string', description: 'One-sentence summary of the team division decision' },
+      },
+    },
+  },
+  {
+    name: 'gateway_update_project_charter',
+    description: 'Update the persistent Project Charter (goal, tech stack, engineering rules, current milestone stage, or append a key architectural/handoff decision) so all future conversations in this Project inherit it automatically.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goal: { type: 'string', description: 'Project goal and scope' },
+        stack: { type: 'string', description: 'Agreed tech stack' },
+        rules: { type: 'string', description: 'Engineering conventions & file boundary rules' },
+        stage: { type: 'string', description: 'Current project phase (e.g. 立项规划, 架构设计, 并行开发, 联调验收)' },
+        append_decision: { type: 'string', description: 'Append a concise milestone/handoff decision without overwriting history' },
+      },
+    },
+  },
+];
     return MCP_TOOL_DEFINITIONS.filter((t) => session.allowedTools.has(t.name));
   }
 
@@ -313,7 +451,49 @@ export class McpToolHub {
       if (!this.askAgentHandler) {
         throw new Error('Cross-agent ask_agent handler is not registered');
       }
-      const calls = Array.isArray(args.calls) ? args.calls.slice(0, 4) : [];
+      const calls = Array.isArray(args.calls) ? args.calls.slice(0, 4) : [  {
+    name: 'gateway_set_team_roles',
+    description: 'Commit agreed team roles, lead priority rank, and directory/file ownership boundaries into the current Project (persists across all threads in this project so teammates never forget their division of labor or overwrite each other).',
+    inputSchema: {
+      type: 'object',
+      required: ['roles'],
+      properties: {
+        roles: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 6,
+          items: {
+            type: 'object',
+            required: ['agent_id', 'role_title'],
+            properties: {
+              agent_id: { type: 'string', description: 'Agent id (claude, codex, agy)' },
+              role_title: { type: 'string', description: 'Short role title (e.g. 架构师, 主力程序员, 产品经理)' },
+              priority_rank: { type: 'integer', minimum: 1, maximum: 10 },
+              ownership_paths: { type: 'string', description: 'Comma-separated owned folders/files (e.g. src/core, src/server)' },
+              responsibilities: { type: 'string', description: 'Concise scope of responsibilities' },
+              enabled: { type: 'boolean' },
+            },
+          },
+        },
+        summary: { type: 'string', description: 'One-sentence summary of the team division decision' },
+      },
+    },
+  },
+  {
+    name: 'gateway_update_project_charter',
+    description: 'Update the persistent Project Charter (goal, tech stack, engineering rules, current milestone stage, or append a key architectural/handoff decision) so all future conversations in this Project inherit it automatically.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goal: { type: 'string', description: 'Project goal and scope' },
+        stack: { type: 'string', description: 'Agreed tech stack' },
+        rules: { type: 'string', description: 'Engineering conventions & file boundary rules' },
+        stage: { type: 'string', description: 'Current project phase (e.g. 立项规划, 架构设计, 并行开发, 联调验收)' },
+        append_decision: { type: 'string', description: 'Append a concise milestone/handoff decision without overwriting history' },
+      },
+    },
+  },
+];
       if (calls.length === 0) {
         throw new Error('gateway_ask_agents requires a non-empty calls array');
       }
@@ -340,6 +520,32 @@ export class McpToolHub {
             : { ok: false, target_agent_id: calls[idx]?.target_agent_id || 'unknown', error: s.reason?.message || 'Failed' }
         ),
       };
+    } else if (normName === 'gateway_set_team_roles') {
+      if (!this.setTeamRolesHandler) {
+        throw new Error('Team roles management is not enabled in this gateway');
+      }
+      if (!Array.isArray(args.roles) || args.roles.length === 0) {
+        throw new Error('roles array is required');
+      }
+      resultObj = await this.setTeamRolesHandler({
+        session,
+        roles: args.roles,
+        summary: String(args.summary || '').trim(),
+      });
+    } else if (normName === 'gateway_update_project_charter') {
+      if (!this.updateProjectCharterHandler) {
+        throw new Error('Project charter updates are not enabled in this gateway');
+      }
+      resultObj = await this.updateProjectCharterHandler({
+        session,
+        patch: {
+          goal: args.goal,
+          stack: args.stack,
+          rules: args.rules,
+          stage: args.stage,
+          append_decision: args.append_decision,
+        },
+      });
     } else {
       throw new Error(`Unknown MCP tool: ${toolName}`);
     }

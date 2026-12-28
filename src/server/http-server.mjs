@@ -46,6 +46,7 @@ export class GatewayHttpServer {
     registryService,
     taskService,
     roomService,
+    projectService = null,
     roomOrchestrator,
     patchService,
     statsService,
@@ -70,6 +71,7 @@ export class GatewayHttpServer {
     this.registryService = registryService;
     this.taskService = taskService;
     this.roomService = roomService;
+    this.projectService = projectService;
     this.roomOrchestrator = roomOrchestrator;
     this.patchService = patchService;
     this.statsService = statsService;
@@ -550,6 +552,89 @@ export class GatewayHttpServer {
         return this.sendJson(res, 200, { results });
       }
 
+      // ---- Project Workspaces, Persistent Charter & Multi-Thread Relay APIs ----
+      if (req.method === 'GET' && pathname === '/api/projects' && this.projectService) {
+        return this.sendJson(res, 200, { projects: this.projectService.listProjects() }, req);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/projects' && this.projectService) {
+        const body = await this.readJsonBody(req);
+        let validatedWs = null;
+        if (body.workspace_dir) {
+          validatedWs = this.permissionService.checkPathAccess({
+            actorId: 'user',
+            rawPath: body.workspace_dir,
+            mode: 'read',
+            allowedPaths: [body.workspace_dir],
+            deniedPaths: [],
+            allowNonExistent: false,
+          });
+        }
+        const out = this.projectService.createProject({
+          name: body.name,
+          description: body.description,
+          workspaceDir: validatedWs,
+          charter: body.charter || { goal: body.goal, stack: body.stack, rules: body.rules, stage: body.stage },
+          preset: body.preset || 'blank',
+          roles: body.roles || null,
+          createInitialRoom: body.create_initial_room !== false,
+          initialRoomTitle: body.initial_room_title || '立项与方案对齐',
+        });
+        return this.sendJson(res, 201, out, req);
+      }
+
+      const projRolesMatch = pathname.match(/^\/api\/projects\/([^/]+)\/roles$/);
+      if (req.method === 'PUT' && projRolesMatch && this.projectService) {
+        const body = await this.readJsonBody(req);
+        const project = this.projectService.updateProjectRoles(projRolesMatch[1], body.roles || [], { actorId: 'user' });
+        return this.sendJson(res, 200, { project }, req);
+      }
+
+      const projRoomsMatch = pathname.match(/^\/api\/projects\/([^/]+)\/rooms$/);
+      if (req.method === 'POST' && projRoomsMatch && this.projectService) {
+        const body = await this.readJsonBody(req);
+        const out = this.projectService.createProjectThread(projRoomsMatch[1], {
+          title: body.title || '',
+          sourceRoomId: body.source_room_id || null,
+          handoffSummary: body.handoff_summary || '',
+          defaultMode: body.default_mode || 'collab',
+        });
+        return this.sendJson(res, 201, out, req);
+      }
+
+      const projDetailMatch = pathname.match(/^\/api\/projects\/([^/]+)$/);
+      if (req.method === 'GET' && projDetailMatch && this.projectService) {
+        const project = this.projectService.getProject(projDetailMatch[1]);
+        if (!project) return this.sendJson(res, 404, { error: 'PROJECT_NOT_FOUND' }, req);
+        const rooms = this.roomService.listRooms().filter((r) => r.project_id === project.project_id);
+        return this.sendJson(res, 200, { project, rooms }, req);
+      }
+      if (req.method === 'PATCH' && projDetailMatch && this.projectService) {
+        const body = await this.readJsonBody(req);
+        let validatedWs;
+        if (body.workspace_dir) {
+          validatedWs = this.permissionService.checkPathAccess({
+            actorId: 'user',
+            rawPath: body.workspace_dir,
+            mode: 'read',
+            allowedPaths: [body.workspace_dir],
+            deniedPaths: [],
+            allowNonExistent: false,
+          });
+        }
+        const project = this.projectService.updateProjectCharter(
+          projDetailMatch[1],
+          { ...body, workspace_dir: validatedWs },
+          { actorId: 'user' }
+        );
+        return this.sendJson(res, 200, { project }, req);
+      }
+      if (req.method === 'DELETE' && projDetailMatch && this.projectService) {
+        const delRooms = url.searchParams.get('delete_rooms') === 'true';
+        const out = this.projectService.deleteProject(projDetailMatch[1], { deleteRooms: delRooms });
+        return this.sendJson(res, 200, out, req);
+      }
+
       // ---- Group Chat Room APIs ----
       if (req.method === 'GET' && pathname === '/api/rooms/search') {
         const q = url.searchParams.get('q') || '';
@@ -584,6 +669,7 @@ export class GatewayHttpServer {
           autoFailover: body.auto_failover ?? true,
           autoSynthesize: body.auto_synthesize ?? false,
           workspaceDir: validatedWorkspace,
+          projectId: body.project_id || null,
           participantIds: body.participant_ids || null,
         });
         return this.sendJson(res, 201, { room });

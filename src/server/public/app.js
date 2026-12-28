@@ -14,6 +14,10 @@ const state = {
   ecoFilter: 'all',
   ecoSearch: '',
   themePref: localStorage.getItem(`${LS_PREFIX}theme`) || 'light', // 'light' | 'dark' | 'system'
+  projects: [],
+  collapsedProjects: new Set(),
+  activeCharterProjectId: null,
+  charterRolesDraft: [],
   rooms: [],
   roomFilter: '',
   currentRoomId: localStorage.getItem(`${LS_PREFIX}last_room`) || null,
@@ -628,8 +632,12 @@ function restoreCurrentDraft() {
 }
 
 async function loadRooms() {
-  const data = await api('/api/rooms');
-  state.rooms = data.rooms;
+  const [roomsData, projData] = await Promise.all([
+    api('/api/rooms'),
+    api('/api/projects').catch(() => ({ projects: [] })),
+  ]);
+  state.rooms = roomsData.rooms || [];
+  state.projects = projData.projects || [];
   if (!state.currentRoomId || !state.rooms.some((r) => r.room_id === state.currentRoomId)) {
     state.currentRoomId = state.rooms[0]?.room_id || null;
   }
@@ -642,28 +650,71 @@ async function loadRooms() {
   }
 }
 
-function renderRoomsList() {
-  const q = state.roomFilter.toLowerCase();
-  const filtered = state.rooms.filter((r) => !q || r.title.toLowerCase().includes(q));
-  $('rooms-list').innerHTML = filtered
-    .map((r) => {
-      const members = r.participants.filter((p) => p.enabled).map((p) => `@${p.agent_id}`).join(' · ');
-      return `
-        <div class="conv-item ${r.room_id === state.currentRoomId ? 'active' : ''}" data-select-room="${esc(r.room_id)}">
-          <div class="conv-body">
-            <div class="conv-title-row">
-              <span class="conv-title" title="${esc(r.title)}">${esc(r.title)}</span>
-              <div class="conv-actions">
-                <button type="button" class="conv-act-btn" title="重命名会话" data-rename-room="${esc(r.room_id)}">✎</button>
-                ${r.room_id !== 'room_default' ? `<button type="button" class="conv-act-btn del" title="删除会话" data-delete-room="${esc(r.room_id)}">×</button>` : ''}
-              </div>
-            </div>
-            <div class="conv-sub">${esc(members || '无启用成员')}${r.message_count ? ` · ${r.message_count} 条` : ''}</div>
+function renderConvItemHtml(r, compact = false) {
+  const members = r.participants.filter((p) => p.enabled).map((p) => `@${p.agent_id}`).join(' · ');
+  return `
+    <div class="conv-item ${r.room_id === state.currentRoomId ? 'active' : ''}" data-select-room="${esc(r.room_id)}">
+      <div class="conv-body">
+        <div class="conv-title-row">
+          <span class="conv-title" title="${esc(r.title)}">${esc(r.title)}</span>
+          <div class="conv-actions">
+            <button type="button" class="conv-act-btn" title="重命名会话" data-rename-room="${esc(r.room_id)}">✎</button>
+            ${r.room_id !== 'room_default' ? `<button type="button" class="conv-act-btn del" title="删除会话" data-delete-room="${esc(r.room_id)}">×</button>` : ''}
           </div>
         </div>
-      `;
-    })
-    .join('') || '<div class="muted" style="padding:12px;text-align:center;">无匹配会话</div>';
+        <div class="conv-sub">${compact ? `${r.message_count || 0} 条消息` : `${esc(members || '无启用成员')}${r.message_count ? ` · ${r.message_count} 条` : ''}`}</div>
+      </div>
+    </div>
+  `;
+}
+
+function renderRoomsList() {
+  const q = state.roomFilter.toLowerCase();
+  const projects = state.projects || [];
+  const filteredRooms = state.rooms.filter((r) => !q || r.title.toLowerCase().includes(q) || (r.project_name || '').toLowerCase().includes(q));
+
+  const roomsByProj = new Map();
+  const standalone = [];
+  for (const r of filteredRooms) {
+    if (r.project_id && projects.some((p) => p.project_id === r.project_id)) {
+      let arr = roomsByProj.get(r.project_id);
+      if (!arr) { arr = []; roomsByProj.set(r.project_id, arr); }
+      arr.push(r);
+    } else {
+      standalone.push(r);
+    }
+  }
+
+  const blocks = [];
+  for (const p of projects) {
+    const childRooms = roomsByProj.get(p.project_id) || [];
+    if (q && !p.name.toLowerCase().includes(q) && childRooms.length === 0) continue;
+    const isCollapsed = !q && state.collapsedProjects.has(p.project_id);
+    blocks.push(`
+      <div class="proj-group">
+        <div class="proj-head" data-toggle-project="${esc(p.project_id)}" title="${esc(p.charter?.goal || p.workspace_dir)}">
+          <div class="proj-head-left">
+            <span class="proj-chev">${isCollapsed ? '▸' : '▾'}</span>
+            <span class="proj-name-txt">${esc(p.name)}</span>
+          </div>
+          <div class="proj-head-acts">
+            <button type="button" class="proj-act-pill" data-open-charter="${esc(p.project_id)}" title="查看/编辑项目章程与固定分工">章程</button>
+            <button type="button" class="proj-act-pill" data-new-proj-thread="${esc(p.project_id)}" title="在此项目下新建干净对话（继承章程与分工）">+</button>
+          </div>
+        </div>
+        <div class="proj-threads ${isCollapsed ? 'collapsed' : ''}">
+          ${childRooms.map((r) => renderConvItemHtml(r, true)).join('') || '<div class="muted" style="padding:4px 6px;font-size:11px;">点 + 新建项目对话</div>'}
+        </div>
+      </div>
+    `);
+  }
+
+  if (standalone.length > 0) {
+    if (projects.length > 0) blocks.push('<div class="sb-standalone-label">独立对话</div>');
+    blocks.push(...standalone.map((r) => renderConvItemHtml(r, false)));
+  }
+
+  $('rooms-list').innerHTML = blocks.join('') || '<div class="muted" style="padding:12px;text-align:center;">无匹配项目或对话</div>';
 }
 
 async function selectRoom(roomId) {
@@ -741,6 +792,17 @@ async function loadCurrentRoom({ forceRender = false, prependBefore = null } = {
 
   // Update header & sidebar chrome
   $('room-title').textContent = state.room.title;
+  const projPill = $('btn-open-project-charter');
+  const relayBtn = $('btn-relay-thread');
+  if (state.room.project_id) {
+    const pObj = state.projects.find((p) => p.project_id === state.room.project_id);
+    $('hdr-proj-name').textContent = pObj?.name || state.room.project_name || '项目';
+    projPill?.classList.remove('hidden');
+    relayBtn?.classList.remove('hidden');
+  } else {
+    projPill?.classList.add('hidden');
+    relayBtn?.classList.add('hidden');
+  }
   $('room-mode-tag').textContent = state.room.default_mode === 'collab' ? '互调' : '直问';
   $('btn-dock-mode').textContent = state.room.default_mode === 'collab' ? '自由互调' : '单点直问';
   const wsStr = state.room.workspace_dir || '';
@@ -1783,7 +1845,12 @@ function acceptInlineAc(idx) {
 function buildCommandPaletteItems(query) {
   const q = String(query || '').trim().toLowerCase();
   const items = [
-    { id: 'new_room', label: '新建协作会话', hint: 'Ctrl+N', run: () => openNewRoomModal() },
+    { id: 'new_proj', label: '新建协作项目（含章程与固定分工）', hint: '项目', run: () => openNewProjectModal() },
+    ...(state.room?.project_id ? [
+      { id: 'open_charter', label: '查看/编辑当前项目章程与目录分工', hint: '章程', run: () => openProjectCharterModal(state.room.project_id) },
+      { id: 'relay_thread', label: '在当前项目开新对话接力（清空上下文，保留章程）', hint: '接力', run: () => createRelayThreadNow(state.room.project_id, state.currentRoomId) },
+    ] : []),
+    { id: 'new_room', label: '新建独立快捷对话', hint: 'Ctrl+N', run: () => openNewRoomModal() },
     { id: 'assign_roles', label: '分配成员角色与顺位', hint: '团队分工', run: () => openRolesModal() },
     { id: 'toggle_drawer', label: '切换右侧工作区与工件台', hint: 'Ctrl+\\', run: () => toggleRightDrawer(false) },
     { id: 'open_diff', label: '查看工作区 Git 变更 Diff', hint: '工作区', run: () => openRightDrawer('workspace') },
@@ -1991,12 +2058,108 @@ async function sendPromptNow(text, attachments = []) {
 
 async function loadRoomsQuietly() {
   try {
-    const data = await api('/api/rooms');
-    state.rooms = data.rooms;
+    const [data, pData] = await Promise.all([
+      api('/api/rooms'),
+      api('/api/projects').catch(() => ({ projects: state.projects })),
+    ]);
+    state.rooms = data.rooms || [];
+    state.projects = pData.projects || [];
     renderRoomsList();
     const cur = state.rooms.find((r) => r.room_id === state.currentRoomId);
     if (cur) $('room-title').textContent = cur.title;
   } catch { /* ignore */ }
+}
+
+/* ---------------- Project Workspaces, Charter Editor & Relay Threads ---------------- */
+function openNewProjectModal() {
+  $('new-proj-name').value = '';
+  $('new-proj-first-room').value = '立项与方案对齐';
+  $('new-proj-ws').value = state.appSettings?.default_workspace || state.room?.workspace_dir || '';
+  $('new-proj-preset').value = 'blank';
+  $('new-proj-goal').value = '';
+  $('new-proj-stack').value = '';
+  $('new-project-modal').classList.remove('hidden');
+  $('new-proj-name').focus();
+}
+
+function renderCharterRolesEditor() {
+  const list = $('charter-roles-list');
+  if (!list) return;
+  list.innerHTML = state.charterRolesDraft.map((r, idx) => {
+    const mk = modelKey(r.agent_id);
+    return `
+      <div class="role-row-card">
+        <div class="role-row-top">
+          <div class="role-row-left">
+            <span class="role-rank-badge">#${idx + 1}${idx === 0 ? ' 负责人' : ''}</span>
+            <div class="mini-avatar av-${mk}">${avatarGlyph(mk)}</div>
+            <strong>@${esc(r.agent_id)}</strong>
+            <label class="check-row" style="font-size:11.5px;color:var(--muted);margin-left:6px;">
+              <input type="checkbox" ${r.enabled ? 'checked' : ''} data-ch-role-en="${idx}" />
+              <span>启用</span>
+            </label>
+          </div>
+          <div class="role-move-btns">
+            <button type="button" class="role-move-btn" ${idx === 0 ? 'disabled' : ''} data-ch-role-move="${idx}" data-dir="-1">↑</button>
+            <button type="button" class="role-move-btn" ${idx === state.charterRolesDraft.length - 1 ? 'disabled' : ''} data-ch-role-move="${idx}" data-dir="1">↓</button>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="role-input-row">
+            <span class="muted" style="white-space:nowrap;">岗位</span>
+            <input type="text" value="${esc(r.role_title || '')}" placeholder="如：架构师 / 主力程序员" data-ch-role-title="${idx}" />
+          </div>
+          <div class="role-input-row">
+            <span class="muted" style="white-space:nowrap;">负责目录</span>
+            <input type="text" value="${esc(r.ownership_paths || '')}" placeholder="如：src/core, src/server" style="font-family:var(--mono);font-size:11.5px;" data-ch-role-own="${idx}" />
+          </div>
+        </div>
+        <div class="role-input-row">
+          <span class="muted" style="white-space:nowrap;">职责边界</span>
+          <input type="text" value="${esc(r.responsibilities || '')}" placeholder="说明负责内容与验收标准" data-ch-role-resp="${idx}" />
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function openProjectCharterModal(projectId) {
+  if (!projectId) return;
+  try {
+    const res = await api(`/api/projects/${projectId}`);
+    const p = res.project;
+    state.activeCharterProjectId = p.project_id;
+    $('charter-modal-title').textContent = `项目章程与分工 · ${p.name}`;
+    $('ch-name').value = p.name || '';
+    $('ch-stage').value = p.charter?.stage || '';
+    $('ch-ws').value = p.workspace_dir || '';
+    $('ch-goal').value = p.charter?.goal || '';
+    $('ch-stack').value = p.charter?.stack || '';
+    $('ch-rules').value = p.charter?.rules || '';
+    $('ch-decisions').value = p.charter?.decisions || '';
+    state.charterRolesDraft = (p.roles || []).map((r) => ({ ...r }));
+    renderCharterRolesEditor();
+    $('project-charter-modal').classList.remove('hidden');
+  } catch (err) {
+    toast(`加载项目章程失败: ${err.message}`, 'err');
+  }
+}
+
+async function createRelayThreadNow(projectId, sourceRoomId = null) {
+  if (!projectId) return;
+  try {
+    const res = await api(`/api/projects/${projectId}/rooms`, {
+      method: 'POST',
+      body: JSON.stringify({ source_room_id: sourceRoomId }),
+    });
+    state.collapsedProjects.delete(projectId);
+    toast(`已开启干净新对话「${res.room.title}」，自动继承项目章程与分工`);
+    switchView('chat');
+    await loadRooms();
+    await selectRoom(res.room.room_id);
+  } catch (err) {
+    toast(`新建项目对话失败: ${err.message}`, 'err');
+  }
 }
 
 async function triggerManualSynthesisNow() {
@@ -3470,7 +3633,8 @@ function connectSse() {
   };
 
   const durable = [
-    'room.message', 'task.created', 'task.started', 'task.completed', 'task.failed',
+    'room.message', 'project.created', 'project.updated', 'project.roles_updated',
+    'task.created', 'task.started', 'task.completed', 'task.failed',
     'task.canceled', 'approval.requested', 'approval.approved', 'approval.rejected',
     'patch.approval_requested', 'patch.applied', 'patch.rejected', 'patch.rolled_back',
     'artifact.created', 'mcp.tool_called', 'agent.health_changed', 'message.progress',
@@ -3479,6 +3643,16 @@ function connectSse() {
     es.addEventListener(name, (msg) => {
       const ev = JSON.parse(msg.data);
       appendEvent(ev);
+      if (name === 'project.created' || name === 'project.updated' || name === 'project.roles_updated') {
+        loadRoomsQuietly();
+        if (state.room?.project_id && ev.payload?.project_id === state.room.project_id) {
+          loadCurrentRoom().catch(() => {});
+          if (ev.actor_id && ev.actor_id !== 'user') {
+            toast(name === 'project.roles_updated' ? `@${ev.actor_id} 已更新并锁定项目分工` : `@${ev.actor_id} 已更新项目章程`);
+          }
+        }
+        return;
+      }
       if (name === 'message.progress' && state.view === 'chat' && $('chat-drawer').classList.contains('hidden')) {
         return;
       }
@@ -3616,6 +3790,64 @@ document.addEventListener('click', async (e) => {
     const code = codeBlockStore.get(copyCodeBtn.dataset.copyCode) || '';
     await navigator.clipboard.writeText(code).catch(() => {});
     toast('已复制代码');
+    return;
+  }
+
+  // Project tree & charter actions
+  const openCharterBtn = t.closest('[data-open-charter]');
+  if (openCharterBtn) { e.stopPropagation(); openProjectCharterModal(openCharterBtn.dataset.openCharter); return; }
+
+  const newProjThreadBtn = t.closest('[data-new-proj-thread]');
+  if (newProjThreadBtn) {
+    e.stopPropagation();
+    const pid = newProjThreadBtn.dataset.newProjThread;
+    const srcRid = state.room?.project_id === pid ? state.currentRoomId : null;
+    createRelayThreadNow(pid, srcRid);
+    return;
+  }
+
+  const toggleProjEl = t.closest('[data-toggle-project]');
+  if (toggleProjEl) {
+    const pid = toggleProjEl.dataset.toggleProject;
+    if (state.collapsedProjects.has(pid)) state.collapsedProjects.delete(pid);
+    else state.collapsedProjects.add(pid);
+    renderRoomsList();
+    return;
+  }
+
+  const chMoveBtn = t.closest('[data-ch-role-move]');
+  if (chMoveBtn) {
+    const idx = Number(chMoveBtn.dataset.chRoleMove);
+    const next = idx + Number(chMoveBtn.dataset.dir);
+    if (next >= 0 && next < state.charterRolesDraft.length) {
+      const [item] = state.charterRolesDraft.splice(idx, 1);
+      state.charterRolesDraft.splice(next, 0, item);
+      renderCharterRolesEditor();
+    }
+    return;
+  }
+
+  const chPresetBtn = t.closest('[data-ch-preset]');
+  if (chPresetBtn) {
+    const presets = {
+      std: [
+        { agent_id: 'claude', role_title: '架构师 / 主控', ownership_paths: 'src/core, src/server', responsibilities: '架构设计、接口契约、核心主流程与集成验收' },
+        { agent_id: 'codex', role_title: '主力程序员', ownership_paths: 'src/ui, tests, scripts', responsibilities: '模块编码实现、边界缺陷修复与自动化测试审查' },
+        { agent_id: 'agy', role_title: '产品经理 / 验收', ownership_paths: 'docs', responsibilities: '需求拆解、体验规划、里程碑推进与全局验收' },
+      ],
+      'pm-agy': [
+        { agent_id: 'agy', role_title: '产品经理 / 总验收', ownership_paths: 'docs', responsibilities: '把控项目目标、拆解需求里程碑、全局审查验收' },
+        { agent_id: 'codex', role_title: '主力程序员', ownership_paths: 'src', responsibilities: '核心功能实现、单元测试与 Bug 修复' },
+        { agent_id: 'claude', role_title: '架构审查', ownership_paths: 'contracts, config', responsibilities: '架构评审、安全边界与代码质量把关' },
+      ],
+    };
+    const chosen = presets[chPresetBtn.dataset.chPreset];
+    if (chosen) {
+      const byId = new Map(state.charterRolesDraft.map((r) => [r.agent_id, r]));
+      state.charterRolesDraft = chosen.filter((c) => byId.has(c.agent_id)).map((c) => ({ ...byId.get(c.agent_id), ...c, enabled: true }));
+      for (const r of byId.values()) if (!state.charterRolesDraft.some((x) => x.agent_id === r.agent_id)) state.charterRolesDraft.push(r);
+      renderCharterRolesEditor();
+    }
     return;
   }
 
@@ -4159,6 +4391,10 @@ document.addEventListener('change', (e) => {
     const idx = Number(t.dataset.draftEnabled);
     if (rolesDraft[idx]) rolesDraft[idx].enabled = t.checked;
   }
+  else if (t.dataset.chRoleEn !== undefined) {
+    const idx = Number(t.dataset.chRoleEn);
+    if (state.charterRolesDraft[idx]) state.charterRolesDraft[idx].enabled = t.checked;
+  }
 });
 
 let sessionsSearchTimer = null;
@@ -4167,6 +4403,15 @@ document.addEventListener('input', (e) => {
   if (t instanceof HTMLInputElement && t.dataset.draftRole !== undefined) {
     const idx = Number(t.dataset.draftRole);
     if (rolesDraft[idx]) rolesDraft[idx].role_hint = t.value;
+  } else if (t instanceof HTMLInputElement && t.dataset.chRoleTitle !== undefined) {
+    const idx = Number(t.dataset.chRoleTitle);
+    if (state.charterRolesDraft[idx]) state.charterRolesDraft[idx].role_title = t.value;
+  } else if (t instanceof HTMLInputElement && t.dataset.chRoleOwn !== undefined) {
+    const idx = Number(t.dataset.chRoleOwn);
+    if (state.charterRolesDraft[idx]) state.charterRolesDraft[idx].ownership_paths = t.value;
+  } else if (t instanceof HTMLInputElement && t.dataset.chRoleResp !== undefined) {
+    const idx = Number(t.dataset.chRoleResp);
+    if (state.charterRolesDraft[idx]) state.charterRolesDraft[idx].responsibilities = t.value;
   } else if (t instanceof HTMLInputElement && t.id === 'sessions-search-input') {
     state.sessionsQuery = t.value;
     if (sessionsSearchTimer) clearTimeout(sessionsSearchTimer);
@@ -4572,6 +4817,98 @@ $('btn-save-settings').addEventListener('click', async () => {
   } catch (err) { toast(`保存失败: ${err.message}`, 'err'); }
 });
 
+// New Project & Project Charter Modals
+$('btn-new-project').addEventListener('click', openNewProjectModal);
+$('new-project-close').addEventListener('click', () => $('new-project-modal').classList.add('hidden'));
+$('new-project-cancel').addEventListener('click', () => $('new-project-modal').classList.add('hidden'));
+$('btn-new-proj-pick').addEventListener('click', () => pickFolderInto($('new-proj-ws')));
+$('new-project-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const res = await api('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: $('new-proj-name').value.trim(),
+        workspace_dir: $('new-proj-ws').value.trim() || null,
+        preset: $('new-proj-preset').value,
+        initial_room_title: $('new-proj-first-room').value.trim() || '立项与方案对齐',
+        charter: {
+          goal: $('new-proj-goal').value.trim(),
+          stack: $('new-proj-stack').value.trim(),
+          stage: '立项与规划',
+        },
+      }),
+    });
+    $('new-project-modal').classList.add('hidden');
+    toast(`已创建项目「${res.project.name}」`);
+    switchView('chat');
+    await loadRooms();
+    if (res.initial_room?.room_id) await selectRoom(res.initial_room.room_id);
+  } catch (err) { toast(`创建项目失败: ${err.message}`, 'err'); }
+});
+
+$('btn-open-project-charter').addEventListener('click', () => {
+  if (state.room?.project_id) openProjectCharterModal(state.room.project_id);
+});
+$('btn-relay-thread').addEventListener('click', () => {
+  if (state.room?.project_id) createRelayThreadNow(state.room.project_id, state.currentRoomId);
+});
+$('charter-modal-close').addEventListener('click', () => $('project-charter-modal').classList.add('hidden'));
+$('charter-modal-cancel').addEventListener('click', () => $('project-charter-modal').classList.add('hidden'));
+$('btn-ch-pick-ws').addEventListener('click', () => pickFolderInto($('ch-ws')));
+$('btn-save-charter').addEventListener('click', async () => {
+  const pid = state.activeCharterProjectId;
+  if (!pid) return;
+  try {
+    await api(`/api/projects/${pid}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        name: $('ch-name').value.trim(),
+        workspace_dir: $('ch-ws').value.trim() || undefined,
+        charter: {
+          stage: $('ch-stage').value.trim(),
+          goal: $('ch-goal').value.trim(),
+          stack: $('ch-stack').value.trim(),
+          rules: $('ch-rules').value.trim(),
+          decisions: $('ch-decisions').value.trim(),
+        },
+      }),
+    });
+    await api(`/api/projects/${pid}/roles`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        roles: state.charterRolesDraft.map((r, idx) => ({
+          agent_id: r.agent_id,
+          priority_rank: idx + 1,
+          enabled: r.enabled,
+          role_title: r.role_title,
+          ownership_paths: r.ownership_paths,
+          responsibilities: r.responsibilities,
+        })),
+      }),
+    });
+    $('project-charter-modal').classList.add('hidden');
+    toast('已保存项目章程与全队分工契约（全项目对话同步生效）');
+    await loadRooms();
+  } catch (err) { toast(`保存失败: ${err.message}`, 'err'); }
+});
+$('btn-delete-project').addEventListener('click', () => {
+  const pid = state.activeCharterProjectId;
+  if (!pid) return;
+  const p = state.projects.find((x) => x.project_id === pid);
+  askConfirm({
+    title: '删除项目',
+    desc: `确定删除项目「${p?.name || pid}」吗？其下对话将转为独立对话保留，工作区代码文件不受影响。`,
+    okLabel: '确认删除项目',
+    onConfirm: async () => {
+      await api(`/api/projects/${pid}`, { method: 'DELETE' });
+      $('project-charter-modal').classList.add('hidden');
+      toast('已删除项目（对话已保留）');
+      await loadRooms();
+    },
+  });
+});
+
 // New Room Modal
 $('btn-new-room').addEventListener('click', openNewRoomModal);
 $('new-room-close').addEventListener('click', () => $('new-room-modal').classList.add('hidden'));
@@ -4735,7 +5072,9 @@ document.addEventListener('keydown', (e) => {
       || !$('roles-modal').classList.contains('hidden')
       || !$('new-skill-modal').classList.contains('hidden')
       || !$('session-preview-modal').classList.contains('hidden')
-      || !$('custom-pricing-modal').classList.contains('hidden');
+      || !$('custom-pricing-modal').classList.contains('hidden')
+      || !$('new-project-modal').classList.contains('hidden')
+      || !$('project-charter-modal').classList.contains('hidden');
     if (anyModal) {
       $('artifact-modal').classList.add('hidden');
       $('new-room-modal').classList.add('hidden');
@@ -4744,6 +5083,8 @@ document.addEventListener('keydown', (e) => {
       $('new-skill-modal').classList.add('hidden');
       $('session-preview-modal').classList.add('hidden');
       $('custom-pricing-modal').classList.add('hidden');
+      $('new-project-modal').classList.add('hidden');
+      $('project-charter-modal').classList.add('hidden');
     } else if (isRoomGenerating()) {
       e.preventDefault();
       truncateCurrentRoom();

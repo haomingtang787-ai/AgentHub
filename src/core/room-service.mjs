@@ -87,11 +87,31 @@ export function parseHandoffDirectives(text) {
       calls.push({ targetAlias, prompt });
     }
   }
+
+  let setRoles = null;
+  const rolesRe = /<<SET_ROLES>>([\s\S]*?)<<\/SET_ROLES>>/gi;
+  const rm = rolesRe.exec(raw);
+  if (rm) {
+    const parsed = safeJsonParse(rm[1].trim(), null);
+    if (Array.isArray(parsed)) setRoles = { roles: parsed };
+    else if (parsed && Array.isArray(parsed.roles)) setRoles = parsed;
+  }
+
+  let updateCharter = null;
+  const charterRe = /<<UPDATE_CHARTER>>([\s\S]*?)<<\/UPDATE_CHARTER>>/gi;
+  const cm = charterRe.exec(raw);
+  if (cm) {
+    const parsed = safeJsonParse(cm[1].trim(), null);
+    if (parsed && typeof parsed === 'object') updateCharter = parsed;
+  }
+
   const cleanText = raw
     .replace(blockRe, '')
+    .replace(rolesRe, '')
+    .replace(charterRe, '')
     .replace(/<<FINAL>>/gi, '')
     .trim();
-  return { cleanText, calls };
+  return { cleanText, calls, setRoles, updateCharter };
 }
 
 export class RoomService {
@@ -196,7 +216,7 @@ export class RoomService {
     });
   }
 
-  createRoom({ title, description = '', defaultMode = 'collab', maxHops = 5, autoFailover = true, autoSynthesize = false, workspaceDir = null, participantIds = null }) {
+  createRoom({ title, description = '', defaultMode = 'collab', maxHops = 5, autoFailover = true, autoSynthesize = false, workspaceDir = null, projectId = null, participantIds = null }) {
     const roomId = newId('room');
     const ts = nowIso();
     const enabledAgents = this.registryService.listAgents({ enabledOnly: true });
@@ -204,12 +224,23 @@ export class RoomService {
       ? enabledAgents.filter((a) => participantIds.includes(a.agent_id))
       : enabledAgents;
 
+    // Inherit workspace & fixed team roles when creating a thread inside a Project!
+    let projRow = null;
+    const projRolesById = new Map();
+    if (projectId) {
+      projRow = this.db.prepare('SELECT * FROM projects WHERE project_id = ?').get(projectId);
+      if (!projRow) throw new Error(`Project not found: ${projectId}`);
+      for (const pr of this.db.prepare('SELECT * FROM project_roles WHERE project_id = ?').all(projectId)) {
+        projRolesById.set(pr.agent_id, pr);
+      }
+    }
+
     this.db.inTransaction(() => {
       this.db.prepare(`
         INSERT INTO rooms (
           room_id, title, description, default_mode, max_hops_per_round,
-          auto_failover, auto_synthesize, workspace_dir, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          auto_failover, auto_synthesize, workspace_dir, project_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         roomId,
         String(title || '新建协作群聊').trim().slice(0, 120),
@@ -218,22 +249,29 @@ export class RoomService {
         Math.min(12, Math.max(1, Number(maxHops) || 5)),
         autoFailover ? 1 : 0,
         autoSynthesize ? 1 : 0,
-        workspaceDir || process.env.GATEWAY_DEFAULT_WORKSPACE || this.config.workspace_root,
+        workspaceDir || projRow?.workspace_dir || process.env.GATEWAY_DEFAULT_WORKSPACE || this.config.workspace_root,
+        projRow ? projRow.project_id : null,
         ts,
         ts
       );
 
       for (const a of chosen) {
+        const pr = projRolesById.get(a.agent_id);
         this.db.prepare(`
           INSERT INTO room_participants (room_id, agent_id, priority_rank, enabled, role_hint, added_at)
-          VALUES (?, ?, ?, 1, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?)
         `).run(
           roomId,
           a.agent_id,
-          a.card?.metadata?.priority_rank ?? 50,
-          a.card?.metadata?.group_role_hint || a.role,
+          pr ? pr.priority_rank : (a.card?.metadata?.priority_rank ?? 50),
+          pr ? pr.enabled : 1,
+          pr ? (pr.role_title || a.card?.metadata?.group_role_hint || a.role) : (a.card?.metadata?.group_role_hint || a.role),
           ts
         );
+      }
+
+      if (projRow) {
+        this.db.prepare('UPDATE projects SET updated_at = ? WHERE project_id = ?').run(ts, projRow.project_id);
       }
     });
 
@@ -307,8 +345,15 @@ export class RoomService {
       };
     });
 
+    let projectName = null;
+    if (row.project_id) {
+      projectName = this.db.prepare('SELECT name FROM projects WHERE project_id = ?').get(row.project_id)?.name || null;
+    }
+
     return {
       room_id: row.room_id,
+      project_id: row.project_id || null,
+      project_name: projectName,
       title: row.title,
       description: row.description,
       default_mode: row.default_mode,
@@ -422,6 +467,15 @@ export class RoomService {
           SET enabled = ?, role_hint = ?, priority_rank = ?
           WHERE room_id = ? AND agent_id = ?
         `).run(nextEnabled, nextRole, nextRank, roomId, cur.agent_id);
+
+        // Keep parent Project roles aligned when editing roles inside a Project thread
+        if (room.project_id) {
+          this.db.prepare(`
+            UPDATE project_roles
+            SET enabled = ?, role_title = ?, priority_rank = ?, updated_at = ?
+            WHERE project_id = ? AND agent_id = ?
+          `).run(nextEnabled, nextRole, nextRank, ts, room.project_id, cur.agent_id);
+        }
       }
       this.db.prepare('UPDATE rooms SET updated_at = ? WHERE room_id = ?').run(ts, roomId);
     });

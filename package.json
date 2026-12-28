@@ -1,6 +1,6 @@
 {
   "name": "local-agent-gateway-win",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "AgentHub - Windows-native Local Multi-Agent Collaboration Desktop & Gateway (A2A + MCP + SQLite)",
   "type": "module",
   "main": "desktop/main.cjs",

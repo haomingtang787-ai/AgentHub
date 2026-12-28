@@ -48,9 +48,13 @@
     <!-- Single Collapsible Left Sidebar -->
     <aside class="agent-sidebar" id="agent-sidebar">
       <div class="sb-top-actions">
-        <button id="btn-new-room" class="new-chat-btn" title="新建多 Agent 协作会话 (Ctrl+N)">
+        <button id="btn-new-project" class="new-chat-btn" title="新建项目（含持久项目章程、固定分工与多对话线程）">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
+          <span>新建项目</span>
+        </button>
+        <button id="btn-new-room" class="new-thread-btn" title="新建独立快捷对话 (Ctrl+N)">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
-          <span>新建协作会话</span>
+          <span>对话</span>
         </button>
       </div>
 
@@ -82,7 +86,7 @@
         <button class="sb-nav-item" data-view="settings">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           <span>设置与更新</span>
-          <span class="sb-pill" id="sb-ver-pill">v1.0.1</span>
+          <span class="sb-pill" id="sb-ver-pill">v1.1.0</span>
           <span class="sb-dot hidden" id="sb-update-dot"></span>
         </button>
       </nav>
@@ -94,7 +98,7 @@
         </div>
       </div>
 
-      <div class="sb-sec-label">最近会话</div>
+      <div class="sb-sec-label">项目与对话</div>
       <div id="rooms-list" class="conv-list"></div>
       <div id="fts-search-results" class="fts-results hidden"></div>
 
@@ -117,6 +121,11 @@
         <!-- Calm Minimal Top Bar -->
         <header class="chat-header">
           <div class="chat-header-left">
+            <button id="btn-open-project-charter" class="proj-hdr-pill hidden" title="查看/编辑项目章程、岗位分工与目录所有权">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <span id="hdr-proj-name">项目</span>
+              <span class="proj-hdr-tag">章程</span>
+            </button>
             <h1 id="room-title" class="editable-title" title="双击重命名会话">多 Agent 协作群聊</h1>
             <button id="btn-open-ws" class="ws-pill" title="点击打开右侧工作区变更与文件台（可在设置中切换目录）">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
@@ -131,6 +140,7 @@
               <button id="btn-cancel-round" class="inline-stop-xs">停止</button>
             </div>
             <span id="room-mode-tag" class="hidden">互调</span>
+            <button id="btn-relay-thread" class="hdr-pill-btn hidden" title="当前对话较长或进入下阶段时，在同项目下开启干净新对话（自动继承项目章程、岗位分工并沉淀交接摘要）">新对话接力</button>
             <div class="hdr-team-pill" title="点击成员快捷 @，或点「分工」调整角色与顺位">
               <div id="header-members" class="avatar-stack"></div>
               <button id="btn-assign-roles" class="hdr-team-btn">分工</button>
@@ -608,6 +618,128 @@
       <div class="dialog-foot">
         <button id="settings-cancel" type="button" class="btn-secondary">取消</button>
         <button id="btn-save-settings" type="button" class="btn-primary-flat">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Native ContentDialog: New Project (Persistent Charter + Roles + Threads) -->
+  <div id="new-project-modal" class="modal hidden">
+    <div class="dialog-box roles-dialog">
+      <div class="dialog-head">
+        <div>
+          <h3>新建协作项目</h3>
+          <div class="muted">项目内可开多个干净子对话，所有对话永久共享同一份项目章程、岗位分工与目录所有权</div>
+        </div>
+        <button id="new-project-close" type="button" class="hdr-icon-btn">×</button>
+      </div>
+      <form id="new-project-form">
+        <div class="dialog-body">
+          <div class="grid-2">
+            <label class="field">
+              <span>项目名称</span>
+              <input id="new-proj-name" type="text" placeholder="例如：桌面番茄钟客户端" required />
+            </label>
+            <label class="field">
+              <span>首个对话标题</span>
+              <input id="new-proj-first-room" type="text" value="立项与方案对齐" placeholder="例如：立项与方案对齐" />
+            </label>
+          </div>
+          <label class="field">
+            <span>绑定项目工作区目录</span>
+            <div class="input-row">
+              <input id="new-proj-ws" type="text" placeholder="选择本地 Windows 项目文件夹" />
+              <button id="btn-new-proj-pick" type="button" class="btn-secondary">浏览...</button>
+            </div>
+          </label>
+          <label class="field">
+            <span>初始分工队形（也可留给团队首轮自主协商并自动落盘）</span>
+            <select id="new-proj-preset">
+              <option value="blank">自由协商（首轮让团队讨论后自动调用工具锁定分工）</option>
+              <option value="std">标准研发：Claude #1 架构师 · Codex #2 主力程序员 · Agy #3 产品经理</option>
+              <option value="pm-agy">产品驱动：Agy #1 产品经理 · Codex #2 主力程序员 · Claude #3 架构审查</option>
+              <option value="dev-codex">主程驱动：Codex #1 主程 · Claude #2 架构师 · Agy #3 测试体验</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>项目核心目标（可选，团队讨论后也能自动补充）</span>
+            <textarea id="new-proj-goal" rows="2" class="field-textarea" style="font-family:inherit;" placeholder="一句话描述你要做什么、交付标准是什么..."></textarea>
+          </label>
+          <label class="field">
+            <span>技术栈与约束（可选）</span>
+            <input id="new-proj-stack" type="text" placeholder="例如：Windows Native Electron + TypeScript + SQLite" />
+          </label>
+        </div>
+        <div class="dialog-foot">
+          <button type="button" id="new-project-cancel" class="btn-secondary">取消</button>
+          <button type="submit" class="btn-primary-flat">创建项目并开始立项</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Native ContentDialog: Project Charter & Team Ownership Editor -->
+  <div id="project-charter-modal" class="modal hidden">
+    <div class="dialog-box wide-dialog" style="width:min(760px, 95vw);">
+      <div class="dialog-head">
+        <div>
+          <h3 id="charter-modal-title">项目章程与分工契约</h3>
+          <div class="muted">此处内容会永久置顶注入该项目下每一轮、每一个新对话，Agent 自主协商后也会自动更新到这里</div>
+        </div>
+        <button id="charter-modal-close" type="button" class="hdr-icon-btn">×</button>
+      </div>
+      <div class="dialog-body">
+        <div class="grid-2">
+          <label class="field">
+            <span>项目名称</span>
+            <input id="ch-name" type="text" />
+          </label>
+          <label class="field">
+            <span>当前阶段</span>
+            <input id="ch-stage" type="text" placeholder="例如：立项与规划 / 并行开发 / 联调验收" />
+          </label>
+        </div>
+        <label class="field">
+          <span>项目工作区目录</span>
+          <div class="input-row">
+            <input id="ch-ws" type="text" />
+            <button id="btn-ch-pick-ws" type="button" class="btn-secondary">浏览...</button>
+          </div>
+        </label>
+        <div class="grid-2">
+          <label class="field">
+            <span>核心目标</span>
+            <textarea id="ch-goal" rows="2" class="field-textarea" style="font-family:inherit;"></textarea>
+          </label>
+          <label class="field">
+            <span>技术栈</span>
+            <textarea id="ch-stack" rows="2" class="field-textarea" style="font-family:inherit;"></textarea>
+          </label>
+        </div>
+        <div class="grid-2">
+          <label class="field">
+            <span>工程规范与文件防撞边界</span>
+            <textarea id="ch-rules" rows="3" class="field-textarea" style="font-family:inherit;" placeholder="例如：严禁修改他人负责目录；提交前必跑单测..."></textarea>
+          </label>
+          <label class="field">
+            <span>关键决策与交接摘要（跨对话自动沉淀）</span>
+            <textarea id="ch-decisions" rows="3" class="field-textarea" style="font-family:inherit;"></textarea>
+          </label>
+        </div>
+        <div class="row-between" style="margin-top:4px;">
+          <div class="section-label" style="margin:0;">项目固定分工与目录所有权（跨所有子对话同步）</div>
+          <div class="role-presets">
+            <button type="button" class="preset-chip" data-ch-preset="std">Claude架构/Codex主程/Agy产品</button>
+            <button type="button" class="preset-chip" data-ch-preset="pm-agy">Agy产品/Codex主程/Claude审查</button>
+          </div>
+        </div>
+        <div id="charter-roles-list" class="roles-editor-list"></div>
+      </div>
+      <div class="dialog-foot" style="justify-content:space-between;">
+        <button id="btn-delete-project" type="button" class="btn-ghost-xs" style="color:var(--err);">删除项目</button>
+        <div style="display:flex;gap:8px;">
+          <button id="charter-modal-cancel" type="button" class="btn-secondary">取消</button>
+          <button id="btn-save-charter" type="button" class="btn-primary-flat">保存章程与分工</button>
+        </div>
       </div>
     </div>
   </div>

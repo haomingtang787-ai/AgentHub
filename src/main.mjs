@@ -11,6 +11,7 @@ import { ContextService } from './core/context-service.mjs';
 import { RegistryService } from './core/registry-service.mjs';
 import { TaskService } from './core/task-service.mjs';
 import { RoomService } from './core/room-service.mjs';
+import { ProjectService } from './core/project-service.mjs';
 import { PatchService } from './core/patch-service.mjs';
 import { StatsService } from './core/stats-service.mjs';
 import { MaintenanceService } from './core/maintenance-service.mjs';
@@ -93,6 +94,14 @@ export async function startGateway({
     logger,
   });
   roomService.ensureDefaultRoom();
+  const projectService = new ProjectService({
+    db,
+    config,
+    registryService,
+    roomService,
+    eventBus,
+    logger,
+  });
   const patchService = new PatchService({
     db,
     config,
@@ -150,6 +159,7 @@ export async function startGateway({
     db,
     config,
     roomService,
+    projectService,
     registryService,
     taskService,
     artifactStore,
@@ -179,6 +189,7 @@ export async function startGateway({
     registryService,
     taskService,
     roomService,
+    projectService,
     roomOrchestrator,
     patchService,
     statsService,
@@ -245,6 +256,7 @@ export async function startGateway({
     registryService,
     taskService,
     roomService,
+    projectService,
     patchService,
     statsService,
     maintenanceService,
