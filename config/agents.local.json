@@ -58,7 +58,9 @@
             "gateway_workspace_read",
             "gateway_task_status",
             "gateway_ask_agent",
-            "gateway_ask_agents"
+            "gateway_ask_agents",
+            "gateway_set_team_roles",
+            "gateway_update_project_charter"
           ]
         }
       ],
@@ -146,7 +148,9 @@
             "gateway_workspace_read",
             "gateway_task_status",
             "gateway_ask_agent",
-            "gateway_ask_agents"
+            "gateway_ask_agents",
+            "gateway_set_team_roles",
+            "gateway_update_project_charter"
           ]
         }
       ],
@@ -234,7 +238,9 @@
             "gateway_workspace_read",
             "gateway_task_status",
             "gateway_ask_agent",
-            "gateway_ask_agents"
+            "gateway_ask_agents",
+            "gateway_set_team_roles",
+            "gateway_update_project_charter"
           ]
         }
       ],

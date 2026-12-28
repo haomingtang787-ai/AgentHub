@@ -86,7 +86,7 @@ async function main() {
         'Sec-Fetch-Site': 'same-origin',
         'X-AgentHub-Token': csrfToken,
       },
-      body: JSON.stringify({ title: '协作群 20:15:00' }),
+      body: JSON.stringify({ title: '协作群 20:15:00', workspace_dir: gw.config.workspace_root }),
     });
     assert.equal(validTokenRes.status, 201, 'Valid CSRF token browser POST must succeed');
     const createdRoom = (await validTokenRes.json()).room;

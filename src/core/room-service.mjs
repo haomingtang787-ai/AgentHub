@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { newId, nowIso, safeJsonParse } from './ids.mjs';
 import { redactSecretsInText } from './logger.mjs';
 
@@ -88,21 +91,47 @@ export function parseHandoffDirectives(text) {
     }
   }
 
+  const stripJsonFence = (s) => String(s || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  const normRoleList = (arr) => arr
+    .filter((r) => r && typeof r === 'object')
+    .map((r) => ({
+      agent_id: String(r.agent_id || r.agent || r.id || '').replace(/^@/, '').trim().toLowerCase(),
+      role_title: r.role_title ?? r.role ?? r.title ?? r.role_hint,
+      priority_rank: r.priority_rank ?? r.rank ?? r.priority,
+      ownership_paths: Array.isArray(r.ownership_paths || r.paths || r.directories)
+        ? (r.ownership_paths || r.paths || r.directories).join(', ')
+        : (r.ownership_paths ?? r.paths ?? r.directories ?? r.owned_paths),
+      responsibilities: r.responsibilities ?? r.responsibility ?? r.scope ?? r.duty,
+      enabled: r.enabled,
+    }))
+    .filter((r) => r.agent_id);
+
   let setRoles = null;
   const rolesRe = /<<SET_ROLES>>([\s\S]*?)<<\/SET_ROLES>>/gi;
   const rm = rolesRe.exec(raw);
   if (rm) {
-    const parsed = safeJsonParse(rm[1].trim(), null);
-    if (Array.isArray(parsed)) setRoles = { roles: parsed };
-    else if (parsed && Array.isArray(parsed.roles)) setRoles = parsed;
+    const parsed = safeJsonParse(stripJsonFence(rm[1]), null);
+    if (Array.isArray(parsed)) setRoles = { roles: normRoleList(parsed) };
+    else if (parsed && Array.isArray(parsed.roles)) setRoles = { roles: normRoleList(parsed.roles), summary: parsed.summary || '' };
   }
 
   let updateCharter = null;
   const charterRe = /<<UPDATE_CHARTER>>([\s\S]*?)<<\/UPDATE_CHARTER>>/gi;
   const cm = charterRe.exec(raw);
   if (cm) {
-    const parsed = safeJsonParse(cm[1].trim(), null);
-    if (parsed && typeof parsed === 'object') updateCharter = parsed;
+    const parsed = safeJsonParse(stripJsonFence(cm[1]), null);
+    if (parsed && typeof parsed === 'object') {
+      if (Array.isArray(parsed.roles) && parsed.roles.length > 0 && !setRoles) {
+        setRoles = { roles: normRoleList(parsed.roles), summary: parsed.summary || '' };
+      }
+      updateCharter = {
+        goal: parsed.goal ?? parsed.core_goal ?? parsed.objective,
+        stack: parsed.stack ?? parsed.tech_stack ?? parsed.technology_stack,
+        rules: parsed.rules ?? parsed.boundaries ?? parsed.constraints ?? parsed.engineering_rules,
+        stage: parsed.stage ?? parsed.current_stage ?? parsed.phase,
+        append_decision: parsed.append_decision ?? parsed.decision ?? parsed.handoff,
+      };
+    }
   }
 
   const cleanText = raw
@@ -121,6 +150,27 @@ export class RoomService {
     this.registryService = registryService;
     this.eventBus = eventBus;
     this.logger = logger;
+  }
+
+  getDefaultWorkspace() {
+    const fallback = path.win32.join(os.homedir(), 'AgentHubProjects');
+    try {
+      const setPath = path.win32.join(this.config.storage.data_dir, 'app-settings.json');
+      if (fs.existsSync(setPath)) {
+        const saved = JSON.parse(fs.readFileSync(setPath, 'utf8'));
+        const candidate = String(saved.default_workspace || saved.projects_root || '').trim();
+        if (candidate) {
+          const resolved = path.win32.resolve(candidate);
+          if (fs.existsSync(resolved)) return resolved;
+        }
+      }
+    } catch { /* ignore */ }
+    if (process.env.GATEWAY_DEFAULT_WORKSPACE) {
+      const envResolved = path.win32.resolve(process.env.GATEWAY_DEFAULT_WORKSPACE);
+      if (fs.existsSync(envResolved)) return envResolved;
+    }
+    try { fs.mkdirSync(fallback, { recursive: true }); } catch { /* ignore */ }
+    return fallback;
   }
 
   /**
@@ -152,7 +202,7 @@ export class RoomService {
         roomId,
         '多 Agent 协作群聊 (Claude · Codex · Agy)',
         '保留各自原生 Skill、插件与 MCP，只是把大家拉进同一个群聊里自由沟通与互相调用。',
-        process.env.GATEWAY_DEFAULT_WORKSPACE || this.config.workspace_root,
+        this.getDefaultWorkspace(),
         ts,
         ts
       );
@@ -249,7 +299,7 @@ export class RoomService {
         Math.min(12, Math.max(1, Number(maxHops) || 5)),
         autoFailover ? 1 : 0,
         autoSynthesize ? 1 : 0,
-        workspaceDir || projRow?.workspace_dir || process.env.GATEWAY_DEFAULT_WORKSPACE || this.config.workspace_root,
+        workspaceDir || projRow?.workspace_dir || this.getDefaultWorkspace(),
         projRow ? projRow.project_id : null,
         ts,
         ts

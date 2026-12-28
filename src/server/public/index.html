@@ -83,12 +83,6 @@
           <span>运行台</span>
           <span class="sb-dot hidden" id="rail-inbox-dot"></span>
         </button>
-        <button class="sb-nav-item" data-view="settings">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          <span>设置与更新</span>
-          <span class="sb-pill" id="sb-ver-pill">v1.1.0</span>
-          <span class="sb-dot hidden" id="sb-update-dot"></span>
-        </button>
       </nav>
 
       <div class="sb-search-wrap">
@@ -102,16 +96,14 @@
       <div id="rooms-list" class="conv-list"></div>
       <div id="fts-search-results" class="fts-results hidden"></div>
 
-      <!-- Clean Bottom Pinned Agents Roster -->
-      <div class="sidebar-agents">
-        <div class="sidebar-section-head">
-          <span>协作团队</span>
-          <div class="sb-head-links">
-            <button id="btn-sidebar-roles" class="link-btn" title="分配角色与顺位">分工</button>
-            <button id="btn-open-ecology" class="link-btn" title="查看本机 CLI 版本、Skills 与插件">生态</button>
-          </div>
-        </div>
-        <div id="roster-list" class="mini-roster"></div>
+      <!-- Clean Bottom-Left Settings Footer (Team Roster moved into Settings) -->
+      <div class="sidebar-footer">
+        <button class="sb-nav-item sb-footer-settings" data-view="settings" title="应用设置、协作团队开关与版本更新 (Ctrl+,)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>设置与团队</span>
+          <span class="sb-pill" id="sb-ver-pill">v1.2.0</span>
+          <span class="sb-dot hidden" id="sb-update-dot"></span>
+        </button>
       </div>
     </aside>
 
@@ -124,7 +116,7 @@
             <button id="btn-open-project-charter" class="proj-hdr-pill hidden" title="查看/编辑项目章程、岗位分工与目录所有权">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
               <span id="hdr-proj-name">项目</span>
-              <span class="proj-hdr-tag">章程</span>
+              <span id="hdr-proj-tag" class="proj-hdr-tag">章程</span>
             </button>
             <h1 id="room-title" class="editable-title" title="双击重命名会话">多 Agent 协作群聊</h1>
             <button id="btn-open-ws" class="ws-pill" title="点击打开右侧工作区变更与文件台（可在设置中切换目录）">
@@ -161,6 +153,19 @@
             </button>
           </div>
         </header>
+
+        <!-- Chat Layout & Per-Agent Role Verification Filter Bar -->
+        <div id="chat-view-bar" class="chat-view-bar">
+          <div class="chat-view-left">
+            <div class="seg-control" role="tablist" aria-label="对话视图模式">
+              <button type="button" id="btn-view-stream" class="seg-btn active" data-chat-layout="stream" title="按时间顺序合并显示全部对话">时间线</button>
+              <button type="button" id="btn-view-split3" class="seg-btn" data-chat-layout="split3" title="拆分为 3 栏，并排对照 Claude / Codex / Agy 的全部回复与实时生成">三栏分屏</button>
+            </div>
+            <span class="view-bar-sep"></span>
+            <div id="agent-filter-pills" class="agent-filter-pills" role="tablist" aria-label="按 Agent 分解校验成果"></div>
+          </div>
+          <div id="chat-view-summary" class="chat-view-summary muted"></div>
+        </div>
 
         <!-- Centered Editorial Conversation Stream -->
         <div id="chat-timeline" class="chat-canvas">
@@ -644,13 +649,41 @@
               <input id="new-proj-first-room" type="text" value="立项与方案对齐" placeholder="例如：立项与方案对齐" />
             </label>
           </div>
-          <label class="field">
-            <span>绑定项目工作区目录</span>
-            <div class="input-row">
-              <input id="new-proj-ws" type="text" placeholder="选择本地 Windows 项目文件夹" />
-              <button id="btn-new-proj-pick" type="button" class="btn-secondary">浏览...</button>
+          <div class="proj-dir-box">
+            <div class="row-between" style="gap:8px;flex-wrap:wrap;">
+              <span style="font-size:12px;font-weight:600;color:var(--ink);">项目工作区目录</span>
+              <div class="seg-control">
+                <button type="button" id="new-proj-mode-auto" class="seg-btn active" data-new-proj-dir-mode="auto">总目录下自动新建文件夹</button>
+                <button type="button" id="new-proj-mode-existing" class="seg-btn" data-new-proj-dir-mode="existing">关联已有文件夹</button>
+              </div>
             </div>
-          </label>
+            <div id="new-proj-auto-block" style="display:flex;flex-direction:column;gap:8px;">
+              <div class="grid-2">
+                <label class="field">
+                  <span>项目总根目录（所有项目统一存放于此）</span>
+                  <div class="input-row">
+                    <input id="new-proj-root" type="text" placeholder="例如：D:\Projects" />
+                    <button id="btn-new-proj-pick-root" type="button" class="btn-secondary">更换...</button>
+                  </div>
+                </label>
+                <label class="field">
+                  <span>专属子文件夹名（留空自动跟随项目名）</span>
+                  <input id="new-proj-folder" type="text" placeholder="自动跟随项目名称" />
+                </label>
+              </div>
+              <div id="new-proj-path-preview" class="proj-dir-preview"></div>
+            </div>
+            <div id="new-proj-existing-block" class="hidden">
+              <label class="field">
+                <span>选择本机已有项目文件夹</span>
+                <div class="input-row">
+                  <input id="new-proj-ws" type="text" placeholder="请选择该项目的独立 Windows 文件夹" />
+                  <button id="btn-new-proj-pick" type="button" class="btn-secondary">浏览...</button>
+                </div>
+              </label>
+            </div>
+            <div id="new-proj-conflict-warn" class="proj-conflict-banner hidden"></div>
+          </div>
           <label class="field">
             <span>初始分工队形（也可留给团队首轮自主协商并自动落盘）</span>
             <select id="new-proj-preset">
@@ -736,7 +769,8 @@
       </div>
       <div class="dialog-foot" style="justify-content:space-between;">
         <button id="btn-delete-project" type="button" class="btn-ghost-xs" style="color:var(--err);">删除项目</button>
-        <div style="display:flex;gap:8px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="btn-auto-fill-charter" type="button" class="btn-secondary" title="让当前 #1 负责人阅读本对话记录，自动提炼并写入核心目标、技术栈、边界规范与三人分工">AI 自动提炼并落盘</button>
           <button id="charter-modal-cancel" type="button" class="btn-secondary">取消</button>
           <button id="btn-save-charter" type="button" class="btn-primary-flat">保存章程与分工</button>
         </div>

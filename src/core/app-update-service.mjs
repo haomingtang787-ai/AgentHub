@@ -176,17 +176,34 @@ export class AppUpdateService {
     }
   }
 
+  getDefaultProjectsRoot() {
+    if (process.env.AGENTHUB_PROJECTS_ROOT) {
+      return path.win32.resolve(process.env.AGENTHUB_PROJECTS_ROOT);
+    }
+    return path.win32.join(os.homedir(), 'AgentHubProjects');
+  }
+
   loadSettings() {
+    const defaultProjectsRoot = this.getDefaultProjectsRoot();
     const defaults = {
-      default_workspace: process.env.GATEWAY_DEFAULT_WORKSPACE || this.config.workspace_root,
+      default_workspace: process.env.GATEWAY_DEFAULT_WORKSPACE || defaultProjectsRoot,
+      projects_root: defaultProjectsRoot,
+      ui_font: 'kaiti',
+      custom_font_family: '',
+      prose_font_size: 15,
       auto_check_updates: false,
       updated_at: null,
     };
     try {
       if (fs.existsSync(this.settingsPath)) {
         const parsed = JSON.parse(fs.readFileSync(this.settingsPath, 'utf8'));
+        const pSize = Number(parsed.prose_font_size);
         return {
           default_workspace: String(parsed.default_workspace || defaults.default_workspace).trim() || defaults.default_workspace,
+          projects_root: String(parsed.projects_root || defaults.projects_root).trim() || defaults.projects_root,
+          ui_font: String(parsed.ui_font || defaults.ui_font).trim() || defaults.ui_font,
+          custom_font_family: String(parsed.custom_font_family || '').trim().slice(0, 120),
+          prose_font_size: Number.isFinite(pSize) && pSize >= 12 && pSize <= 20 ? pSize : defaults.prose_font_size,
           auto_check_updates: Boolean(parsed.auto_check_updates),
           updated_at: parsed.updated_at || null,
         };
@@ -204,6 +221,30 @@ export class AppUpdateService {
       }
       if (ws) cur.default_workspace = path.win32.resolve(ws);
     }
+    if (patch.projects_root !== undefined) {
+      const pr = String(patch.projects_root || '').trim();
+      if (pr) {
+        const resolvedRoot = path.win32.resolve(pr);
+        const parsedDrive = path.win32.parse(resolvedRoot).root;
+        if (!parsedDrive || !fs.existsSync(parsedDrive)) {
+          throw Object.assign(new Error(`项目总根目录所在盘符不存在: ${resolvedRoot}`), { status: 400 });
+        }
+        fs.mkdirSync(resolvedRoot, { recursive: true });
+        cur.projects_root = resolvedRoot;
+      }
+    }
+    if (patch.ui_font !== undefined) {
+      const allowed = new Set(['kaiti', 'kaiti-win', 'xingkai', 'fangsong', 'songti', 'system', 'custom']);
+      const f = String(patch.ui_font || '').trim();
+      if (allowed.has(f)) cur.ui_font = f;
+    }
+    if (patch.custom_font_family !== undefined) {
+      cur.custom_font_family = String(patch.custom_font_family || '').replace(/[;{}<>"]/g, '').trim().slice(0, 120);
+    }
+    if (patch.prose_font_size !== undefined) {
+      const sz = Number(patch.prose_font_size);
+      if (Number.isFinite(sz) && sz >= 12 && sz <= 20) cur.prose_font_size = Math.round(sz);
+    }
     if (patch.auto_check_updates !== undefined) {
       cur.auto_check_updates = Boolean(patch.auto_check_updates);
     }
@@ -212,6 +253,28 @@ export class AppUpdateService {
     fs.writeFileSync(this.settingsPath, JSON.stringify(cur, null, 2), 'utf8');
     this.settings = cur;
     return this.getInfo();
+  }
+
+  async listSystemFonts() {
+    if (Array.isArray(this.cachedSystemFonts) && this.cachedSystemFonts.length > 0) {
+      return this.cachedSystemFonts;
+    }
+    try {
+      const script = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Drawing; (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name } | Sort-Object -Unique';
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', script],
+        { encoding: 'utf8', timeout: 8000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }
+      );
+      const list = stdout
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      this.cachedSystemFonts = list;
+      return list;
+    } catch {
+      return ['STKaiti', 'KaiTi', 'STXingkai', 'FangSong', 'SimSun', 'Microsoft YaHei UI', 'SimHei'];
+    }
   }
 
   getInstallTargetDir() {
@@ -232,6 +295,10 @@ export class AppUpdateService {
       update_source_locked: true,
       release_page_url: `https://github.com/${repo}/releases`,
       default_workspace: this.settings.default_workspace,
+      projects_root: this.settings.projects_root,
+      ui_font: this.settings.ui_font,
+      custom_font_family: this.settings.custom_font_family,
+      prose_font_size: this.settings.prose_font_size,
       auto_check_updates: this.settings.auto_check_updates,
       data_dir: this.config.storage.data_dir,
       install_dir: this.getInstallTargetDir(),

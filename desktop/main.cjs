@@ -177,15 +177,25 @@ async function ensureGatewayRunning() {
     : path.win32.join(rootDir, 'data');
   fs.mkdirSync(defaultDataDir, { recursive: true });
 
-  let defaultWorkspace = rootDir;
-  if (app.isPackaged) {
-    const parentCandidate = path.win32.resolve(rootDir, '..', '..', '..', '..');
-    if (fs.existsSync(path.win32.join(parentCandidate, 'package.json'))) {
-      defaultWorkspace = parentCandidate;
-    } else {
-      defaultWorkspace = app.getPath('documents');
+  const fallbackProjectsRoot = path.win32.join(app.getPath('home'), 'AgentHubProjects');
+  let defaultWorkspace = fallbackProjectsRoot;
+  let projectsRoot = fallbackProjectsRoot;
+  try {
+    const setFile = path.win32.join(defaultDataDir, 'app-settings.json');
+    if (fs.existsSync(setFile)) {
+      const saved = JSON.parse(fs.readFileSync(setFile, 'utf8'));
+      if (saved.projects_root && String(saved.projects_root).trim()) {
+        projectsRoot = path.win32.resolve(String(saved.projects_root).trim());
+      }
+      if (saved.default_workspace && String(saved.default_workspace).trim()) {
+        defaultWorkspace = path.win32.resolve(String(saved.default_workspace).trim());
+      } else {
+        defaultWorkspace = projectsRoot;
+      }
     }
-  }
+  } catch { /* fallback to AgentHubProjects */ }
+  try { fs.mkdirSync(projectsRoot, { recursive: true }); } catch { /* ignore */ }
+  try { fs.mkdirSync(defaultWorkspace, { recursive: true }); } catch { /* ignore */ }
 
   const env = {
     ...process.env,
@@ -195,6 +205,7 @@ async function ensureGatewayRunning() {
     PYTHONIOENCODING: 'utf-8',
     GATEWAY_PORT: String(GATEWAY_PORT),
     GATEWAY_DATA_DIR: process.env.GATEWAY_DATA_DIR || defaultDataDir,
+    AGENTHUB_PROJECTS_ROOT: process.env.AGENTHUB_PROJECTS_ROOT || projectsRoot,
     GATEWAY_DEFAULT_WORKSPACE: process.env.GATEWAY_DEFAULT_WORKSPACE || defaultWorkspace,
     ...(app.isPackaged ? { AGENTHUB_INSTALL_DIR: path.win32.dirname(process.execPath) } : {}),
   };

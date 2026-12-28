@@ -128,7 +128,12 @@ export class RoomOrchestrator {
       { charter: patch },
       { actorId: session.agentId, traceId: session.traceId }
     );
-    const changedKeys = Object.entries(patch).filter(([, v]) => v !== undefined && String(v).trim() !== '').map(([k]) => k);
+    const summaryLines = [];
+    if (patch.goal && String(patch.goal).trim()) summaryLines.push(`- **核心目标**：${updated.charter.goal}`);
+    if (patch.stack && String(patch.stack).trim()) summaryLines.push(`- **技术栈**：${updated.charter.stack}`);
+    if (patch.rules && String(patch.rules).trim()) summaryLines.push(`- **工程边界与规范**：${updated.charter.rules}`);
+    if (patch.stage && String(patch.stage).trim()) summaryLines.push(`- **当前阶段**：${updated.charter.stage}`);
+    if (patch.append_decision && String(patch.append_decision).trim()) summaryLines.push(`- **新增决策**：${String(patch.append_decision).trim()}`);
     this.roomService.appendRoomMessage({
       roomId: room.room_id,
       roundId: session.roundId || 'rnd_charter',
@@ -137,7 +142,7 @@ export class RoomOrchestrator {
       senderType: 'system',
       senderId: 'project_hub',
       kind: 'chat',
-      content: `📌 **@${session.agentId} 更新了项目「${updated.name}」章程**（当前阶段：**${updated.charter.stage}** · 更新字段：${changedKeys.join(', ') || 'charter'}），后续同项目新对话将自动继承。`,
+      content: `📌 **@${session.agentId} 已写入项目「${updated.name}」章程**（后续同项目新对话将永久自动继承）：${summaryLines.length ? `\n${summaryLines.join('\n')}` : ''}`,
     });
 
     return { ok: true, project_id: updated.project_id, charter: updated.charter };
@@ -355,13 +360,19 @@ export class RoomOrchestrator {
     };
     this.activeRounds.set(roundId, roundState);
 
+    const project = room.project_id && this.projectService ? this.projectService.getProject(room.project_id) : null;
+    const charterGaps = project ? this.projectService.getCharterGaps(project) : null;
+    const charterTaskHint = project && charterGaps?.is_incomplete
+      ? `\n\n【必须同步落盘项目章程与分工】当前项目「${project.name}」尚未填齐：${charterGaps.missing_fields.join('、')}。请你在本次汇总中直接调用 \`gateway_update_project_charter\` 与 \`gateway_set_team_roles\`（或在回复末尾附 \`<<UPDATE_CHARTER>>...<</UPDATE_CHARTER>>\` 与 \`<<SET_ROLES>>...<</SET_ROLES>>\`），一次性填齐核心目标(goal)、技术栈(stack)、工程边界与防撞规范(rules)、当前阶段(stage)，以及全部三位成员的明确岗位(role_title)、互斥负责目录(ownership_paths)与职责边界(responsibilities)。`
+      : '';
+
     this.executeAgentTurn({
       room,
       roundState,
       agentId: lead.agent_id,
-      prompt: extra
+      prompt: (extra
         ? `请作为本群 #${lead.priority_rank} 负责人（${lead.role_hint || '主控'}），结合上方群聊记录，按用户要求给出清晰汇总：${extra}`
-        : `请作为本群 #${lead.priority_rank} 负责人（${lead.role_hint || '主控'}），综合上方各位成员的讨论，提炼共识、分歧与下一步可执行建议，无需再呼叫其他成员。`,
+        : `请作为本群 #${lead.priority_rank} 负责人（${lead.role_hint || '主控'}），综合上方各位成员的讨论，提炼共识、分歧与下一步可执行建议，无需再呼叫其他成员。`) + charterTaskHint,
       parentTaskId: null,
       callerId: 'user',
       replyToMsgId: userMsg.room_msg_id,
@@ -700,12 +711,33 @@ export class RoomOrchestrator {
 
     const project = room.project_id && this.projectService ? this.projectService.getProject(room.project_id) : null;
     const charterBlock = project ? this.projectService.buildCharterPromptBlock(project) : '';
+    const charterGaps = project ? this.projectService.getCharterGaps(project) : null;
+
+    let charterCommitHint = '';
+    if (project && charterGaps?.is_incomplete && !isParallelPitch && callerId === 'user') {
+      const useMcp = protocol === 'claude-cli' || protocol === 'codex-cli';
+      const hasPriorChat = Boolean(transcript && transcript.trim().length > 0);
+      const actionLine = useMcp
+        ? `落盘方式：优先直接调用 MCP 工具 \`gateway_update_project_charter\`（填 \`goal\`、\`stack\`、\`rules\`、\`stage\`）和 \`gateway_set_team_roles\`（为 @claude、@codex、@agy 填 \`agent_id\`、\`priority_rank\`、\`role_title\`、\`ownership_paths\`、\`responsibilities\`）；也可在回复最末尾附 \`<<UPDATE_CHARTER>>{"goal":"...","stack":"...","rules":"...","stage":"..."}<</UPDATE_CHARTER>>\` 与 \`<<SET_ROLES>>{"roles":[{"agent_id":"claude","priority_rank":1,"role_title":"...","ownership_paths":"...","responsibilities":"..."}]}<</SET_ROLES>>\`（系统会自动剥离并落盘）。`
+        : `落盘方式：直接在回复最末尾附 \`<<UPDATE_CHARTER>>{"goal":"...","stack":"...","rules":"...","stage":"..."}<</UPDATE_CHARTER>>\` 与 \`<<SET_ROLES>>{"roles":[{"agent_id":"claude","priority_rank":1,"role_title":"...","ownership_paths":"...","responsibilities":"..."},{"agent_id":"codex","priority_rank":2,"role_title":"...","ownership_paths":"...","responsibilities":"..."},{"agent_id":"agy","priority_rank":3,"role_title":"...","ownership_paths":"...","responsibilities":"..."}]}<</SET_ROLES>>\`（系统会自动静默剥离标签并写入项目章程数据库）。`;
+      charterCommitHint = [
+        `【项目章程与自主分工自动落盘纪律（重要）】`,
+        `当前项目「${project.name}」章程仍缺：${charterGaps.missing_fields.join('、')}。`,
+        hasPriorChat
+          ? `只要日常讨论已经形成清晰方向，或用户在消息中表达了认可/拍板/分工/开始推进/总结需求，你**必须在本轮立刻完成落盘**，把核心目标(goal)、技术栈(stack)、工程边界与防撞规范(rules)以及全部三位成员的岗位与互斥负责目录(roles)写入项目章程——绝不要只口头答应“好的我记住了/等你点头我再写”而不实际调用工具或附落盘块。若双方仍在初步探索未定方案，先给出明确路线+边界+分工建议，并先将用户已明确的核心目标写入章程。`
+          : `若用户在首轮消息里已经清晰给出了项目目标或技术偏好，请在回应方案与建议分工的同时，直接把已明确的核心目标(goal)及初版技术栈/边界/推荐分工写入章程（后续可随时随讨论修订）。`,
+        actionLine,
+      ].join('\n');
+    } else if (project && charterGaps?.is_incomplete && isParallelPitch) {
+      charterCommitHint = `【立项提示】本项目章程尚未填齐（${charterGaps.missing_fields.join('、')}）。请在你的方案建议末尾，顺带给出简短的「核心目标 / 推荐技术栈 / 边界约束 / 三人分工建议」，方便用户确认或汇总后一键落盘。`;
+    }
 
     const parts = [
       charterBlock,
       `你是本机多 Agent 群聊「${room.title}」中的 @${agentCard.agent_id}，当前在本群分配的角色与地位是：【${myRole}】（第 #${myRank} 顺位）。同群分工：${rosterNames}；关联工作区：${room.workspace_dir || this.config.workspace_root}。你原本的本机 Skills、插件和 MCP 工具全部正常保留。`,
       `对话风格：像平常在桌面端和用户直接聊天一样自然、真诚、高效，并紧扣你当前担任的【${myRole}】视角发言。打招呼或闲聊轻松回一两句即可（绝不机械报到“在线”或硬推项目菜单）；有具体需求或任务时，直奔主题、清晰可执行，写完文件后简要告知生成的文件和打开方式。`,
       collabHint,
+      charterCommitHint,
     ].filter(Boolean);
 
     if (transcript) {

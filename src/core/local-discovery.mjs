@@ -582,9 +582,19 @@ export class LocalDiscoveryService {
   }
 
   resolveDefaultWorkspace() {
+    try {
+      const setPath = path.win32.join(this.config.storage.data_dir, 'app-settings.json');
+      if (fs.existsSync(setPath)) {
+        const saved = JSON.parse(fs.readFileSync(setPath, 'utf8'));
+        const candidate = String(saved.default_workspace || saved.projects_root || '').trim();
+        if (candidate && fs.existsSync(candidate)) return path.win32.resolve(candidate);
+      }
+    } catch { /* ignore */ }
     const envWs = process.env.GATEWAY_DEFAULT_WORKSPACE;
     if (envWs && fs.existsSync(envWs)) return path.win32.resolve(envWs);
-    return path.win32.resolve(this.config.workspace_root);
+    const fallback = path.win32.join(os.homedir(), 'AgentHubProjects');
+    try { fs.mkdirSync(fallback, { recursive: true }); } catch { /* ignore */ }
+    return fallback;
   }
 
   async runDiscovery({ workspaceDir = null, cardsHint = [] } = {}) {

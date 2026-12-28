@@ -263,7 +263,7 @@ export class WinCliAdapter {
         ? ['--mode', 'plan', '--sandbox']
         : permMode === 'turbo'
           ? ['--mode', 'auto', '--dangerously-skip-permissions']
-          : ['--mode', 'accept-edits'];
+          : ['--mode', 'auto'];
       const args = [
         ...baseArgs,
         '--output-format', strictSchema ? 'json' : 'stream-json',
@@ -304,7 +304,7 @@ export class WinCliAdapter {
   /**
    * Parses real stdout/outputFile payloads for each verified Windows CLI protocol.
    */
-  parseProtocolOutput({ protocol, stdoutText, stderrText, outputFile, exitCode, durationMs, agentCard, skill }) {
+  parseProtocolOutput({ protocol, stdoutText, stderrText, outputFile, exitCode, durationMs, agentCard, skill, streamedText = '', permMode = 'auto' }) {
     const jsonLines = stdoutText
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -379,13 +379,20 @@ export class WinCliAdapter {
           }
         : null;
 
-      if (exitCode !== 0 && !replyText) {
+      const lastCodexError = [...jsonLines].reverse().find(
+        (o) => o.type === 'error' || o.type === 'turn.failed'
+      );
+      const codexErrMsg = String(
+        lastCodexError?.message || lastCodexError?.error?.message || stderrText || ''
+      ).trim();
+
+      if (!replyText && (exitCode !== 0 || codexErrMsg)) {
         return {
           outcome: 'failed',
           errorCode: 'CODEX_CLI_ERROR',
           category: 'transient',
           retryable: true,
-          message: String(stderrText || stdoutText || `Codex exited with code ${exitCode}`).slice(0, 800),
+          message: (codexErrMsg || stdoutText || `Codex exited with code ${exitCode}`).slice(0, 800),
           exitCode,
           durationMs,
           stdoutText,
@@ -428,7 +435,25 @@ export class WinCliAdapter {
             stderrText,
           };
         }
-        const replyText = String(resultLine.response ?? '').trim();
+        const replyText = String(resultLine.response ?? '').trim() || String(streamedText || '').trim();
+        const deniedActions = Array.isArray(resultLine.denied_actions) ? resultLine.denied_actions : [];
+        if (!replyText && (deniedActions.length > 0 || /no output produced|auto-denied/i.test(stderrText || ''))) {
+          const deniedLabels = deniedActions
+            .map((a) => a?.display_name || a?.action)
+            .filter(Boolean)
+            .join('、') || '受限工具';
+          return {
+            outcome: 'failed',
+            errorCode: 'AGY_PERMISSION_DENIED',
+            category: 'permission',
+            retryable: false,
+            message: `Agy 尝试调用「${deniedLabels}」但在当前「${permMode}」权限模式下被无头 CLI 自动拦截，导致未生成回复；请将底部权限切换为「自动」或「极速」后重试。`,
+            exitCode,
+            durationMs,
+            stdoutText,
+            stderrText,
+          };
+        }
         const usage = resultLine.usage
           ? {
               input_tokens: resultLine.usage.input_tokens ?? 0,
@@ -756,6 +781,10 @@ export class WinCliAdapter {
       let claudeHadToolUse = false;
       let claudeStreamedChars = 0;
       let claudeCurTool = null; // { name, inputJson }
+      let agyStreamedText = '';
+      let codexHadOutput = false;
+      let codexNetErrCount = 0;
+      let codexFastFailMsg = null;
       let firstTokenMs = null;
       let firstTextTs = null;
       let estStreamTokens = 0;
@@ -823,6 +852,12 @@ export class WinCliAdapter {
             ? inputObj.calls.map((c) => `@${c.target_agent_id}`).join('、')
             : '多位成员';
           return { status: `正在并行呼叫 ${tgts}...`, step: `⇄ 并行呼叫 ${tgts}`, touchedFile: null };
+        }
+        if (name === 'gateway_set_team_roles') {
+          return { status: '正在写入团队分工与目录归属...', step: '📋 锁定团队分工与目录边界', touchedFile: null };
+        }
+        if (name === 'gateway_update_project_charter') {
+          return { status: '正在更新项目章程（目标/技术栈/边界）...', step: '📌 更新项目章程契约', touchedFile: null };
         }
         if (name === 'Skill') {
           const sk = inputObj?.skill || inputObj?.name || '';
@@ -901,18 +936,19 @@ export class WinCliAdapter {
                 claudeCurTool = null;
               }
             }
-          } else if (invocation.protocol === 'agy-cli' && onStream) {
+          } else if (invocation.protocol === 'agy-cli') {
             if (parsed.event === 'init') {
-              onStream({ statusText: '已连接，正在思考...' });
+              onStream?.({ statusText: '已连接，正在思考...' });
             } else if (parsed.event === 'step_update' && parsed.step_update) {
               const su = parsed.step_update;
               if (su.step_type === 'agent_response' && typeof su.text_delta === 'string' && su.text_delta.length > 0) {
+                agyStreamedText += su.text_delta;
                 extendDeadline(90000);
                 const speed = markFirstToken(su.text_delta, false);
-                onStream({ delta: su.text_delta, statusText: '正在输出...', ttftMs: speed.ttftMs, liveTokPerSec: speed.liveTokPerSec });
+                onStream?.({ delta: su.text_delta, statusText: '正在输出...', ttftMs: speed.ttftMs, liveTokPerSec: speed.liveTokPerSec });
               } else if (su.state === 'ACTIVE' && su.step_type && su.step_type !== 'user_input') {
-                const desc = describeAgyStep(su.step_type);
-                onStream({ statusText: desc, step: desc.replace(/正在|\.\.\./g, '') });
+                const desc = describeAgyStep(su.tool_name || su.step_type);
+                onStream?.({ statusText: desc, step: desc.replace(/正在|\.\.\./g, '') });
               }
             }
           } else if (invocation.protocol === 'codex-cli') {
@@ -921,7 +957,18 @@ export class WinCliAdapter {
             } else if (parsed.type === 'turn.started') {
               onProgress?.({ stepName: 'codex_turn_started', progressPct: 30, detail: 'Codex turn started' });
               onStream?.({ statusText: '正在思考...' });
+            } else if (parsed.type === 'error' || parsed.type === 'turn.failed') {
+              const errMsg = String(parsed.message || parsed.error?.message || 'Codex API error').trim();
+              onStream?.({ statusText: `连接异常：${errMsg.slice(0, 72)}`, step: `⚠ ${errMsg.slice(0, 80)}` });
+              if (!codexHadOutput && (/Connection failed|Reconnecting|error sending request|timed out/i.test(errMsg) || parsed.type === 'turn.failed')) {
+                codexNetErrCount += 1;
+                if (parsed.type === 'turn.failed' || codexNetErrCount >= 3) {
+                  codexFastFailMsg = `Codex 连接 API 失败（${errMsg}）。请检查网络、代理设置或 ~/.codex/config.toml 中的接口地址与密钥。`;
+                  triggerStop('codex_network_error', true);
+                }
+              }
             } else if (parsed.type === 'item.started' || parsed.type === 'item.updated' || parsed.type === 'item.completed') {
+              codexHadOutput = true;
               const it = parsed.item;
               if (it?.type === 'reasoning') {
                 onStream?.({ statusText: '正在推理分析...' });
@@ -1009,6 +1056,21 @@ export class WinCliAdapter {
           return;
         }
 
+        if (codexFastFailMsg) {
+          resolve({
+            outcome: 'failed',
+            errorCode: 'CODEX_NETWORK_ERROR',
+            category: 'transient',
+            retryable: true,
+            message: codexFastFailMsg,
+            exitCode,
+            durationMs,
+            stdoutText,
+            stderrText,
+          });
+          return;
+        }
+
         const parsedOut = this.parseProtocolOutput({
           protocol: invocation.protocol,
           stdoutText,
@@ -1018,6 +1080,8 @@ export class WinCliAdapter {
           durationMs,
           agentCard,
           skill,
+          streamedText: agyStreamedText,
+          permMode: task.input_payload?.permission_mode || 'auto',
         });
         if (firstTokenMs !== null) parsedOut.ttftMs = firstTokenMs;
         resolve(parsedOut);

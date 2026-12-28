@@ -173,49 +173,7 @@ export class McpToolHub {
     const rawTools = [
       ...(skill?.allowed_mcp_tools || []),
       ...(task.required_permissions?.allowed_mcp_tools || []),
-      {
-    name: 'gateway_set_team_roles',
-    description: 'Commit agreed team roles, lead priority rank, and directory/file ownership boundaries into the current Project (persists across all threads in this project so teammates never forget their division of labor or overwrite each other).',
-    inputSchema: {
-      type: 'object',
-      required: ['roles'],
-      properties: {
-        roles: {
-          type: 'array',
-          minItems: 1,
-          maxItems: 6,
-          items: {
-            type: 'object',
-            required: ['agent_id', 'role_title'],
-            properties: {
-              agent_id: { type: 'string', description: 'Agent id (claude, codex, agy)' },
-              role_title: { type: 'string', description: 'Short role title (e.g. 架构师, 主力程序员, 产品经理)' },
-              priority_rank: { type: 'integer', minimum: 1, maximum: 10 },
-              ownership_paths: { type: 'string', description: 'Comma-separated owned folders/files (e.g. src/core, src/server)' },
-              responsibilities: { type: 'string', description: 'Concise scope of responsibilities' },
-              enabled: { type: 'boolean' },
-            },
-          },
-        },
-        summary: { type: 'string', description: 'One-sentence summary of the team division decision' },
-      },
-    },
-  },
-  {
-    name: 'gateway_update_project_charter',
-    description: 'Update the persistent Project Charter (goal, tech stack, engineering rules, current milestone stage, or append a key architectural/handoff decision) so all future conversations in this Project inherit it automatically.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        goal: { type: 'string', description: 'Project goal and scope' },
-        stack: { type: 'string', description: 'Agreed tech stack' },
-        rules: { type: 'string', description: 'Engineering conventions & file boundary rules' },
-        stage: { type: 'string', description: 'Current project phase (e.g. 立项规划, 架构设计, 并行开发, 联调验收)' },
-        append_decision: { type: 'string', description: 'Append a concise milestone/handoff decision without overwriting history' },
-      },
-    },
-  },
-];
+    ].filter((t) => typeof t === 'string' && t.trim().length > 0);
     // Store normalized underscore names (MCP spec compliant) while remaining compatible with dot notation
     const allowedTools = new Set(rawTools.map(normalizeToolName));
     if (allowedTools.has('gateway_ask_agent')) {
@@ -527,25 +485,50 @@ export class McpToolHub {
       if (!Array.isArray(args.roles) || args.roles.length === 0) {
         throw new Error('roles array is required');
       }
+      const normRoles = args.roles.map((r) => ({
+        agent_id: r.agent_id || r.agent || r.id,
+        role_title: r.role_title ?? r.role ?? r.title ?? r.role_hint,
+        priority_rank: r.priority_rank ?? r.rank ?? r.priority,
+        ownership_paths: Array.isArray(r.ownership_paths || r.paths || r.directories)
+          ? (r.ownership_paths || r.paths || r.directories).join(', ')
+          : (r.ownership_paths ?? r.paths ?? r.directories ?? r.owned_paths),
+        responsibilities: r.responsibilities ?? r.responsibility ?? r.scope ?? r.duty,
+        enabled: r.enabled,
+      }));
       resultObj = await this.setTeamRolesHandler({
         session,
-        roles: args.roles,
+        roles: normRoles,
         summary: String(args.summary || '').trim(),
       });
     } else if (normName === 'gateway_update_project_charter') {
       if (!this.updateProjectCharterHandler) {
         throw new Error('Project charter updates are not enabled in this gateway');
       }
-      resultObj = await this.updateProjectCharterHandler({
-        session,
-        patch: {
-          goal: args.goal,
-          stack: args.stack,
-          rules: args.rules,
-          stage: args.stage,
-          append_decision: args.append_decision,
-        },
-      });
+      const patch = {
+        goal: args.goal ?? args.core_goal ?? args.objective,
+        stack: args.stack ?? args.tech_stack ?? args.technology_stack,
+        rules: args.rules ?? args.boundaries ?? args.constraints ?? args.engineering_rules,
+        stage: args.stage ?? args.current_stage ?? args.phase,
+        append_decision: args.append_decision ?? args.decision ?? args.handoff,
+      };
+      resultObj = await this.updateProjectCharterHandler({ session, patch });
+      if (Array.isArray(args.roles) && args.roles.length > 0 && this.setTeamRolesHandler) {
+        const normRoles = args.roles.map((r) => ({
+          agent_id: r.agent_id || r.agent || r.id,
+          role_title: r.role_title ?? r.role ?? r.title ?? r.role_hint,
+          priority_rank: r.priority_rank ?? r.rank ?? r.priority,
+          ownership_paths: Array.isArray(r.ownership_paths || r.paths || r.directories)
+            ? (r.ownership_paths || r.paths || r.directories).join(', ')
+            : (r.ownership_paths ?? r.paths ?? r.directories ?? r.owned_paths),
+          responsibilities: r.responsibilities ?? r.responsibility ?? r.scope ?? r.duty,
+          enabled: r.enabled,
+        }));
+        resultObj.roles_updated = await this.setTeamRolesHandler({
+          session,
+          roles: normRoles,
+          summary: String(args.summary || '').trim(),
+        });
+      }
     } else {
       throw new Error(`Unknown MCP tool: ${toolName}`);
     }

@@ -14,6 +14,11 @@ const state = {
   ecoFilter: 'all',
   ecoSearch: '',
   themePref: localStorage.getItem(`${LS_PREFIX}theme`) || 'light', // 'light' | 'dark' | 'system'
+  fontPreset: localStorage.getItem(`${LS_PREFIX}font_preset`) || 'kaiti',
+  customFontFamily: localStorage.getItem(`${LS_PREFIX}custom_font`) || '',
+  proseFontSize: Number(localStorage.getItem(`${LS_PREFIX}prose_size`)) || 15,
+  systemFonts: [],
+  systemFontsLoaded: false,
   projects: [],
   collapsedProjects: new Set(),
   activeCharterProjectId: null,
@@ -51,6 +56,8 @@ const state = {
   attachments: [], // staged for next message
   compareModes: new Map(), // roundId -> 'split' | 'tabs' | 'stack'
   compareActiveTab: new Map(), // roundId -> room_msg_id
+  chatLayout: localStorage.getItem(`${LS_PREFIX}chat_layout`) === 'split3' ? 'split3' : 'stream', // 'stream' | 'split3'
+  chatFocusAgent: 'all', // 'all' | 'claude' | 'codex' | 'agy'
   collapsedMsgs: new Set(),
   lastEventId: 0,
   events: [],
@@ -384,8 +391,83 @@ function closeConfirm() {
   $('confirm-modal').classList.add('hidden');
 }
 
+const FONT_PRESETS = {
+  kaiti: {
+    label: '楷书',
+    stack: '"STKaiti", "KaiTi", "楷体", "LXGW WenKai", "Kaiti SC", "Segoe UI Variable Text", "Microsoft YaHei UI", serif',
+  },
+  'kaiti-win': {
+    label: '系统楷体',
+    stack: '"KaiTi", "楷体", "STKaiti", "Microsoft YaHei UI", serif',
+  },
+  xingkai: {
+    label: '华文行楷',
+    stack: '"STXingkai", "STKaiti", "KaiTi", serif',
+  },
+  fangsong: {
+    label: '仿宋',
+    stack: '"FangSong", "STFangsong", "仿宋", "Microsoft YaHei UI", serif',
+  },
+  songti: {
+    label: '思源宋体',
+    stack: '"Noto Serif SC", "Source Han Serif SC", "STSong", "SimSun", serif',
+  },
+  system: {
+    label: '系统默认',
+    stack: '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif',
+  },
+};
+
+function resolveFontStack(preset, customFamily) {
+  if (preset === 'custom' && customFamily) {
+    const clean = String(customFamily).replace(/[;{}<>"]/g, '').trim();
+    if (clean) return `"${clean}", "STKaiti", "KaiTi", "Microsoft YaHei UI", sans-serif`;
+  }
+  return (FONT_PRESETS[preset] || FONT_PRESETS.kaiti).stack;
+}
+
+function applyFontPreference({ preset = state.fontPreset, customFamily = state.customFontFamily, proseSize = state.proseFontSize, persist = false } = {}) {
+  const nextPreset = preset && (FONT_PRESETS[preset] || preset === 'custom') ? preset : 'kaiti';
+  const nextCustom = String(customFamily || '').replace(/[;{}<>"]/g, '').trim().slice(0, 120);
+  const nextSize = Number.isFinite(Number(proseSize)) && Number(proseSize) >= 12 && Number(proseSize) <= 20 ? Math.round(Number(proseSize)) : 15;
+  state.fontPreset = nextPreset;
+  state.customFontFamily = nextCustom;
+  state.proseFontSize = nextSize;
+  localStorage.setItem(`${LS_PREFIX}font_preset`, nextPreset);
+  localStorage.setItem(`${LS_PREFIX}custom_font`, nextCustom);
+  localStorage.setItem(`${LS_PREFIX}prose_size`, String(nextSize));
+  document.documentElement.style.setProperty('--ui-font', resolveFontStack(nextPreset, nextCustom));
+  document.documentElement.style.setProperty('--prose-size', `${nextSize}px`);
+  if (persist) {
+    api('/api/app/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        ui_font: nextPreset,
+        custom_font_family: nextCustom,
+        prose_font_size: nextSize,
+      }),
+    }).then((res) => {
+      if (res?.settings) state.appSettings = res.settings;
+    }).catch(() => {});
+  }
+}
+
+async function loadSystemFonts() {
+  if (state.systemFontsLoaded) return;
+  try {
+    const res = await api('/api/system/fonts');
+    const raw = Array.isArray(res.fonts) ? res.fonts : [];
+    const cnPriority = /Kai|楷|Fang|仿宋|Song|宋|Hei|黑|YaHei|雅黑|WenKai|霞鹜|Source Han|思源|Noto|PingFang|Harmony|MiSans/i;
+    const preferred = raw.filter((f) => cnPriority.test(f));
+    const others = raw.filter((f) => !cnPriority.test(f));
+    state.systemFonts = [...preferred, ...others];
+    state.systemFontsLoaded = true;
+    if (state.view === 'settings') renderSettingsView();
+  } catch { /* ignore */ }
+}
+
 /* ---------------- View & Drawer Switching ---------------- */
-const VIEW_LABELS = { chat: '对话', spend: '开销账本', sessions: '历史会话', ecology: '本机生态', ops: '运行台', settings: '设置与更新' };
+const VIEW_LABELS = { chat: '对话', spend: '开销账本', sessions: '历史会话', ecology: '本机生态', ops: '运行台', settings: '设置与团队' };
 
 function switchView(viewName) {
   state.view = viewName;
@@ -410,7 +492,10 @@ function switchView(viewName) {
     loadUnifiedSessions().catch(() => {});
   }
   if (viewName === 'ops') loadOpsData().catch(() => {});
-  if (viewName === 'settings') loadAppSettings().catch(() => {});
+  if (viewName === 'settings') {
+    loadAppSettings().catch(() => {});
+    loadSystemFonts().catch(() => {});
+  }
 }
 
 function switchEcoTab(tabName) {
@@ -720,6 +805,7 @@ function renderRoomsList() {
 async function selectRoom(roomId) {
   saveCurrentDraft();
   state.currentRoomId = roomId;
+  state.chatFocusAgent = 'all';
   state.lastRenderSig = '';
   state.attachments = [];
   renderComposerAttachments();
@@ -797,6 +883,13 @@ async function loadCurrentRoom({ forceRender = false, prependBefore = null } = {
   if (state.room.project_id) {
     const pObj = state.projects.find((p) => p.project_id === state.room.project_id);
     $('hdr-proj-name').textContent = pObj?.name || state.room.project_name || '项目';
+    const tagEl = $('hdr-proj-tag');
+    if (tagEl && pObj) {
+      const ch = pObj.charter || {};
+      const hasAll = Boolean(ch.goal && ch.stack && ch.rules) &&
+        (pObj.roles || []).filter((r) => r.enabled).every((r) => r.role_title && !/待协商/.test(r.role_title));
+      tagEl.textContent = hasAll ? '章程 ✓' : '章程 · 待补齐';
+    }
     projPill?.classList.remove('hidden');
     relayBtn?.classList.remove('hidden');
   } else {
@@ -825,28 +918,8 @@ async function loadCurrentRoom({ forceRender = false, prependBefore = null } = {
     })
     .join('');
 
-  // De-cluttered sidebar roster (version moved into tooltip!)
-  $('roster-list').innerHTML = state.room.participants
-    .map((p) => {
-      const mk = modelKey(p.agent_id);
-      const disc = state.discovery?.agents?.[p.agent_id];
-      const verTip = disc?.detected_version ? ` · v${disc.detected_version}` : '';
-      const roleShort = shortRoleBadge(p.role_hint, p.priority_rank);
-      return `
-        <div class="mini-agent ${p.enabled ? '' : 'off'}" data-toggle-mention="${esc(p.agent_id)}" title="@${esc(p.agent_id)}${esc(verTip)} · ${esc(p.role_hint || p.name)}">
-          <div class="mini-avatar av-${mk}">${avatarGlyph(mk)}</div>
-          <div class="mini-info">
-            <div class="mini-top">
-              <span>@${esc(p.agent_id)}</span>
-              <span class="dot ${esc(p.health_status)}"></span>
-            </div>
-            <div class="mini-role">${esc(roleShort)}</div>
-          </div>
-          <input type="checkbox" class="mini-toggle" ${p.enabled ? 'checked' : ''} title="在本群启用/静音" data-toggle-participant="${esc(p.agent_id)}" />
-        </div>
-      `;
-    })
-    .join('');
+  // Update Settings view team roster if currently open (team roster moved into Settings)
+  if (state.view === 'settings') renderSettingsView();
 
   $('load-more-wrap')?.classList.toggle('hidden', !state.hasMoreMessages);
   syncMentionToolbar();
@@ -855,7 +928,7 @@ async function loadCurrentRoom({ forceRender = false, prependBefore = null } = {
   renderInlineApprovals();
 
   const lastMsg = state.messages[state.messages.length - 1];
-  const renderSig = `${state.currentRoomId}|${state.messages.length}|${lastMsg?.room_msg_id || ''}|${lastMsg?.content?.length || 0}`;
+  const renderSig = `${state.currentRoomId}|${state.chatLayout}|${state.chatFocusAgent}|${state.messages.length}|${lastMsg?.room_msg_id || ''}|${lastMsg?.content?.length || 0}`;
   if (forceRender || renderSig !== state.lastRenderSig) {
     if (!forceRender && hasActiveTextSelectionInChat()) {
       state.pendingDeferredRender = true;
@@ -1420,6 +1493,369 @@ function renderInlineApprovals() {
   box.innerHTML = cards.join('');
 }
 
+function getOrderedChatAgents() {
+  const parts = state.room?.participants || [];
+  if (parts.length > 0) return parts;
+  return [
+    { agent_id: 'claude', priority_rank: 1, enabled: true, health_status: 'healthy', role_hint: '主控' },
+    { agent_id: 'codex', priority_rank: 2, enabled: true, health_status: 'healthy', role_hint: '协作' },
+    { agent_id: 'agy', priority_rank: 3, enabled: true, health_status: 'healthy', role_hint: '协作' },
+  ];
+}
+
+function getAgentProjectRole(agentId) {
+  const proj = state.room?.project_id
+    ? (state.projects || []).find((p) => p.project_id === state.room.project_id)
+    : null;
+  const pr = proj?.roles?.find((r) => r.agent_id === agentId) || null;
+  const part = state.room?.participants?.find((p) => p.agent_id === agentId) || null;
+  return {
+    rank: pr?.priority_rank ?? part?.priority_rank ?? 50,
+    title: pr?.role_title || shortRoleBadge(part?.role_hint, part?.priority_rank),
+    ownership: pr?.ownership_paths || '',
+    responsibilities: pr?.responsibilities || '',
+    health: part?.health_status || 'healthy',
+    enabled: part ? Boolean(part.enabled) : true,
+  };
+}
+
+function setChatLayout(layout) {
+  state.chatLayout = layout === 'split3' ? 'split3' : 'stream';
+  if (state.chatLayout === 'split3') {
+    state.chatFocusAgent = 'all';
+  }
+  localStorage.setItem(`${LS_PREFIX}chat_layout`, state.chatLayout);
+  state.lastRenderSig = '';
+  renderMessages();
+  renderLiveTurns();
+}
+
+function setChatFocusAgent(agentId) {
+  const next = !agentId || agentId === 'all' ? 'all' : agentId;
+  state.chatFocusAgent = next;
+  if (next !== 'all') {
+    state.chatLayout = 'stream';
+    localStorage.setItem(`${LS_PREFIX}chat_layout`, 'stream');
+  }
+  state.lastRenderSig = '';
+  renderMessages();
+  renderLiveTurns();
+}
+
+function renderChatViewBar() {
+  const bar = $('chat-view-bar');
+  if (!bar) return;
+  $('btn-view-stream')?.classList.toggle('active', state.chatLayout === 'stream');
+  $('btn-view-split3')?.classList.toggle('active', state.chatLayout === 'split3');
+
+  const agents = getOrderedChatAgents();
+  const counts = new Map();
+  let totalAgentReplies = 0;
+  for (const m of state.messages) {
+    if (m.sender_type === 'agent' && (m.kind === 'chat' || m.kind === 'synthesis' || m.kind === 'error')) {
+      counts.set(m.sender_id, (counts.get(m.sender_id) || 0) + 1);
+      totalAgentReplies += 1;
+    }
+  }
+
+  const pillsEl = $('agent-filter-pills');
+  if (pillsEl) {
+    const allActive = state.chatFocusAgent === 'all' && state.chatLayout === 'stream';
+    const agentPills = agents.map((p) => {
+      const aid = p.agent_id;
+      const mk = modelKey(aid);
+      const info = getAgentProjectRole(aid);
+      const cnt = counts.get(aid) || 0;
+      const active = state.chatLayout === 'stream' && state.chatFocusAgent === aid;
+      const roleBit = info.title && !/^#\d+\s*(主控优先|主力协作|协作)$/.test(info.title)
+        ? `<span class="af-role">${esc(info.title)}</span>`
+        : '';
+      const tip = `只看 @${aid} 的回复与交付物 · ${info.title}${info.ownership ? ` · 目录: ${info.ownership}` : ''}`;
+      return `
+        <button type="button" class="agent-filter-pill af-${mk} ${active ? 'active' : ''}" data-focus-agent="${esc(aid)}" title="${esc(tip)}">
+          <span class="af-dot ${mk}"></span>
+          <span>@${esc(aid)}</span>
+          ${roleBit}
+          <span class="af-cnt">${cnt}</span>
+        </button>
+      `;
+    }).join('');
+    pillsEl.innerHTML = `
+      <button type="button" class="agent-filter-pill ${allActive ? 'active' : ''}" data-focus-agent="all" title="显示全部成员对话">
+        <span>全部</span>
+        <span class="af-cnt">${totalAgentReplies}</span>
+      </button>
+      ${agentPills}
+    `;
+  }
+
+  const sumEl = $('chat-view-summary');
+  if (sumEl) {
+    if (state.chatLayout === 'split3') {
+      sumEl.textContent = '三栏并排对比中 · 点击任意栏「只看TA」可单独校验分工成果';
+    } else if (state.chatFocusAgent !== 'all') {
+      const cnt = counts.get(state.chatFocusAgent) || 0;
+      sumEl.textContent = `单 Agent 成果视图：@${state.chatFocusAgent}（${cnt} 条回复）`;
+    } else {
+      sumEl.textContent = totalAgentReplies > 0 ? `共 ${totalAgentReplies} 条成员回复` : '';
+    }
+  }
+}
+
+function renderSingleLiveTurnCard(t) {
+  const mk = modelKey(t.agent_id);
+  const hasText = Boolean(t.partial_text && t.partial_text.length > 0);
+  const steps = Array.isArray(t.steps) ? t.steps : [];
+  const stepsHtml = steps.length > 0
+    ? `<div class="stream-steps" data-live-steps="${esc(t.task_id)}">${steps.map((s) => `<span class="stream-step-item"><span class="step-ok">✓</span>${esc(s)}</span>`).join('')}</div>`
+    : `<div class="stream-steps hidden" data-live-steps="${esc(t.task_id)}"></div>`;
+  const inner = hasText
+    ? `<div class="stream-text" data-live-text="${esc(t.task_id)}">${renderRichText(t.partial_text)}<span class="stream-cursor"></span></div>`
+    : `<div class="stream-text" data-live-text="${esc(t.task_id)}"><div class="typing-dots"><span></span><span></span><span></span></div></div>`;
+  return `
+    <article class="turn-agent" data-live-row="${esc(t.task_id)}">
+      <div class="turn-avatar av-${mk}">${avatarGlyph(mk)}</div>
+      <div class="turn-body-col">
+        <div class="turn-head">
+          <div class="turn-head-left">
+            <span class="turn-nick who-${mk}">@${esc(t.agent_id)}</span>
+            ${roleTagHtml(mk, t.is_synthesis ? 'synthesis' : 'chat', t.agent_id)}
+          </div>
+        </div>
+        <div class="agent-prose turn-streaming">
+          <div class="stream-bar">
+            <span class="stream-bar-left">
+              <span class="spinner"></span>
+              <span data-live-status="${esc(t.task_id)}">${esc(formatLiveStatusLine(t))}</span>
+            </span>
+            <button type="button" class="btn-cut-inline" data-stop-room="true">■ 停止</button>
+          </div>
+          ${stepsHtml}
+          ${inner}
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function renderSplit3Messages(el, timeline, container) {
+  timeline?.classList.add('is-split3');
+  container?.classList.remove('wide-compare');
+  container?.classList.add('split3-mode');
+
+  const agents = getOrderedChatAgents();
+  const roundUserMap = new Map();
+  for (const m of state.messages) {
+    if (m.sender_type === 'user' && m.round_id) {
+      roundUserMap.set(m.round_id, m);
+    }
+  }
+
+  const colsHtml = agents.map((p) => {
+    const aid = p.agent_id;
+    const mk = modelKey(aid);
+    const info = getAgentProjectRole(aid);
+    const myMsgs = state.messages.filter((m) =>
+      (m.sender_type === 'agent' && m.sender_id === aid) ||
+      (m.kind === 'handoff' && (m.sender_id === aid || m.target_agent_id === aid))
+    );
+    const replyCount = myMsgs.filter((m) => m.sender_type === 'agent' && m.kind !== 'handoff').length;
+
+    let lastRoundId = null;
+    const itemsHtml = myMsgs.map((m) => {
+      let promptRef = '';
+      if (m.round_id && m.round_id !== lastRoundId) {
+        lastRoundId = m.round_id;
+        const uMsg = roundUserMap.get(m.round_id);
+        if (uMsg) {
+          const snip = String(uMsg.content || '').replace(/\s+/g, ' ').trim();
+          const uTime = (uMsg.created_at || '').slice(11, 19);
+          promptRef = `
+            <div class="split3-prompt-ref" title="${esc(snip)}">
+              <span class="split3-prompt-ref-text">问：${esc(snip)}</span>
+              <span>${esc(uTime)}</span>
+            </div>
+          `;
+        }
+      }
+      if (m.kind === 'handoff') {
+        return `${promptRef}<div class="handoff-block" data-msg-id="${esc(m.room_msg_id)}"><div class="handoff-label">⇄ @${esc(m.sender_id)} → @${esc(m.target_agent_id)}</div><div class="handoff-text">${esc(m.content)}</div></div>`;
+      }
+      if (m.kind === 'error' || m.kind === 'failover') {
+        return `${promptRef}<div class="system-notice ${esc(m.kind)}" data-msg-id="${esc(m.room_msg_id)}">${esc(m.content)}</div>`;
+      }
+      return `${promptRef}${renderAgentMessageBody(m, { compactCompare: true })}`;
+    }).join('');
+
+    const hasLive = [...state.liveTurns.values()].some((t) => t.room_id === state.currentRoomId && t.agent_id === aid);
+    const emptyHtml = myMsgs.length === 0 && !hasLive
+      ? `
+        <div class="split3-empty" data-split3-empty="${esc(aid)}">
+          <div>暂无 <strong>@${esc(aid)}</strong> 的回复</div>
+          <button type="button" class="btn-secondary" style="height:26px;font-size:11.5px;" data-quick-ask-agent="${esc(aid)}">向 @${esc(aid)} 提问</button>
+        </div>
+      `
+      : '';
+
+    const subText = [
+      `#${info.rank} ${info.title}`,
+      info.ownership ? `目录: ${info.ownership}` : '',
+    ].filter(Boolean).join(' · ');
+
+    return `
+      <section class="split3-col col-${mk}" data-split3-col="${esc(aid)}">
+        <header class="split3-col-head">
+          <div class="split3-col-id">
+            <div class="mini-avatar av-${mk}">${avatarGlyph(mk)}</div>
+            <div class="split3-col-titles">
+              <div class="split3-col-name">
+                <span class="who-${mk}">@${esc(aid)}</span>
+                <span class="dot ${esc(info.health)}"></span>
+                <span class="af-cnt">${replyCount}</span>
+              </div>
+              <div class="split3-col-sub" title="${esc(subText)}">${esc(subText)}</div>
+            </div>
+          </div>
+          <div class="split3-col-head-right">
+            <button type="button" class="split3-focus-btn" data-focus-agent="${esc(aid)}" title="展开单独查看 @${esc(aid)} 的全部成果">只看TA</button>
+          </div>
+        </header>
+        <div class="split3-col-body" data-split3-scroll="${esc(aid)}">
+          ${itemsHtml}
+          ${emptyHtml}
+          <div class="split3-col-live" data-split3-live="${esc(aid)}"></div>
+        </div>
+      </section>
+    `;
+  }).join('');
+
+  el.innerHTML = `<div class="split3-grid">${colsHtml}</div>`;
+  el.querySelectorAll('.split3-col-body').forEach((colBody) => {
+    colBody.scrollTop = colBody.scrollHeight;
+  });
+  updateScrollBottomBtn();
+}
+
+function renderFocusedAgentMessages(el, timeline, container, nearBottom) {
+  timeline?.classList.remove('is-split3');
+  container?.classList.remove('split3-mode', 'wide-compare');
+
+  const aid = state.chatFocusAgent;
+  const mk = modelKey(aid);
+  const info = getAgentProjectRole(aid);
+
+  // Collect rounds where this agent replied, is live-generating, or was directly mentioned
+  const activeRoundsForAgent = new Set();
+  const touchedFilesSet = new Set();
+  let replyCount = 0;
+  for (const m of state.messages) {
+    if (m.sender_type === 'agent' && m.sender_id === aid) {
+      if (m.round_id) activeRoundsForAgent.add(m.round_id);
+      if (m.kind === 'chat' || m.kind === 'synthesis' || m.kind === 'error') replyCount += 1;
+      for (const f of (m.trace_meta?.touched_files || [])) {
+        if (f) touchedFilesSet.add(f);
+      }
+    } else if (m.kind === 'handoff' && (m.sender_id === aid || m.target_agent_id === aid) && m.round_id) {
+      activeRoundsForAgent.add(m.round_id);
+    }
+  }
+  for (const lt of state.liveTurns.values()) {
+    if (lt.room_id === state.currentRoomId && lt.agent_id === aid && lt.round_id) {
+      activeRoundsForAgent.add(lt.round_id);
+    }
+  }
+
+  const touchedList = [...touchedFilesSet];
+  const filesHtml = touchedList.length > 0
+    ? `<div class="focus-agent-files">${touchedList.slice(0, 10).map((f) => `<span class="trace-file-chip" data-open-file="${esc(f)}" title="点击打开文件：${esc(f)}">✎ ${esc(f.split(/[\\/]/).slice(-2).join('/'))}</span>`).join('')}</div>`
+    : '';
+
+  const bannerHtml = `
+    <div class="focus-agent-banner">
+      <div class="focus-agent-left">
+        <div class="turn-avatar av-${mk}" style="width:32px;height:32px;">${avatarGlyph(mk)}</div>
+        <div class="focus-agent-meta">
+          <div class="focus-agent-title">
+            <span>按分工校验成果：</span>
+            <span class="who-${mk}">@${esc(aid)}</span>
+            <span class="role-badge">#${info.rank} ${esc(info.title)}</span>
+            ${info.ownership ? `<span class="sb-pill" title="项目章程负责目录">目录: ${esc(info.ownership)}</span>` : ''}
+          </div>
+          <div class="focus-agent-sub">
+            共 ${replyCount} 条回复 · 触达 ${touchedList.length} 个文件${info.responsibilities ? ` · 职责：${esc(info.responsibilities)}` : ''}
+          </div>
+          ${filesHtml}
+        </div>
+      </div>
+      <div class="focus-agent-actions">
+        <button type="button" class="btn-secondary" style="height:28px;font-size:11.5px;" data-chat-layout="split3">三栏对比</button>
+        <button type="button" class="btn-secondary" style="height:28px;font-size:11.5px;" data-focus-agent="all">返回全部</button>
+      </div>
+    </div>
+  `;
+
+  const blocks = [bannerHtml];
+  const mentionRe = new RegExp(`(?:@${aid}\\b|@all\\b)`, 'i');
+  let shownAny = false;
+  for (const m of state.messages) {
+    const time = (m.created_at || '').slice(11, 19);
+    if (m.sender_type === 'user') {
+      if (!activeRoundsForAgent.has(m.round_id) && !mentionRe.test(m.content || '')) continue;
+      shownAny = true;
+      const atts = m.trace_meta?.attachments || [];
+      const attsHtml = atts.length > 0
+        ? `<div class="user-attach-row">${atts.map((a) => `<span class="user-attach-chip" data-open-file="${esc(a.path)}" title="${esc(a.path)}">${a.kind === 'image' ? '🖼' : '📄'} ${esc(a.name)}</span>`).join('')}</div>`
+        : '';
+      blocks.push(`
+        <div class="turn-user-wrap" data-msg-id="${esc(m.room_msg_id)}">
+          <div class="turn-user">
+            <div class="user-pill-card">${renderRichText(m.content)}${attsHtml}</div>
+          </div>
+          <div class="user-meta-line">
+            <div class="turn-actions">
+              <button type="button" class="turn-act-btn" data-copy-msg="${esc(m.room_msg_id)}">复制</button>
+              <button type="button" class="turn-act-btn" data-edit-msg="${esc(m.room_msg_id)}">编辑重发</button>
+            </div>
+            <span>${esc(time)}</span>
+          </div>
+        </div>
+      `);
+    } else if (m.kind === 'handoff' && (m.sender_id === aid || m.target_agent_id === aid)) {
+      shownAny = true;
+      blocks.push(`
+        <div class="handoff-block" data-msg-id="${esc(m.room_msg_id)}">
+          <div class="handoff-label">⇄ @${esc(m.sender_id)} 呼叫了 @${esc(m.target_agent_id)} 协助 · ${esc(time)}</div>
+          <div class="handoff-text">${esc(m.content)}</div>
+        </div>
+      `);
+    } else if (m.sender_type === 'agent' && m.sender_id === aid) {
+      shownAny = true;
+      if (m.kind === 'failover' || m.kind === 'error') {
+        blocks.push(`<div class="system-notice ${esc(m.kind)}" data-msg-id="${esc(m.room_msg_id)}">${esc(m.content)}</div>`);
+      } else {
+        blocks.push(renderAgentMessageBody(m));
+      }
+    }
+  }
+
+  const hasLive = [...state.liveTurns.values()].some((t) => t.room_id === state.currentRoomId && t.agent_id === aid);
+  if (!shownAny && !hasLive) {
+    blocks.push(`
+      <div class="split3-empty" style="padding:48px 16px;">
+        <div>当前对话里还没有 <strong>@${esc(aid)}</strong> 的回复记录</div>
+        <div style="display:flex;gap:8px;margin-top:4px;">
+          <button type="button" class="btn-primary-flat" data-quick-ask-agent="${esc(aid)}">向 @${esc(aid)} 提问</button>
+          <button type="button" class="btn-secondary" data-focus-agent="all">返回全部对话</button>
+        </div>
+      </div>
+    `);
+  }
+
+  el.innerHTML = blocks.join('');
+  if (nearBottom) timeline.scrollTop = timeline.scrollHeight;
+  updateScrollBottomBtn();
+}
+
 function renderMessages() {
   const el = $('chat-history');
   const timeline = $('chat-timeline');
@@ -1429,6 +1865,21 @@ function renderMessages() {
   codeBlockStore.clear();
   msgStore.clear();
   for (const m of state.messages) msgStore.set(m.room_msg_id, m);
+
+  renderChatViewBar();
+
+  if (state.chatLayout === 'split3') {
+    renderSplit3Messages(el, timeline, container);
+    return;
+  }
+
+  if (state.chatFocusAgent !== 'all') {
+    renderFocusedAgentMessages(el, timeline, container, nearBottom);
+    return;
+  }
+
+  timeline?.classList.remove('is-split3');
+  container?.classList.remove('split3-mode');
 
   if (state.messages.length === 0 && state.liveTurns.size === 0) {
     container?.classList.remove('wide-compare');
@@ -1595,9 +2046,15 @@ function flushStreamUpdates() {
     if (turn.partial_text && turn.partial_text.length > 0) {
       textEl.innerHTML = `${renderRichText(turn.partial_text)}<span class="stream-cursor"></span>`;
     }
+    if (state.chatLayout === 'split3') {
+      const colBody = document.querySelector(`[data-split3-scroll="${CSS.escape(turn.agent_id)}"]`);
+      if (colBody && (colBody.scrollHeight - colBody.scrollTop - colBody.clientHeight < 200)) {
+        colBody.scrollTop = colBody.scrollHeight;
+      }
+    }
   }
   pendingStreamUpdates.clear();
-  if (nearBottom && timeline) timeline.scrollTop = timeline.scrollHeight;
+  if (state.chatLayout !== 'split3' && nearBottom && timeline) timeline.scrollTop = timeline.scrollHeight;
 }
 
 function scheduleStreamBubbleUpdate(turn) {
@@ -1613,7 +2070,30 @@ function renderLiveTurns() {
   if (!container || !timeline) return;
   const nearBottom = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 180;
 
-  const turns = [...state.liveTurns.values()].filter((t) => t.room_id === state.currentRoomId);
+  const allTurns = [...state.liveTurns.values()].filter((t) => t.room_id === state.currentRoomId);
+
+  if (state.chatLayout === 'split3') {
+    container.innerHTML = '';
+    const slots = document.querySelectorAll('[data-split3-live]');
+    slots.forEach((slot) => {
+      const aid = slot.dataset.split3Live;
+      const mine = allTurns.filter((t) => t.agent_id === aid);
+      slot.innerHTML = mine.map(renderSingleLiveTurnCard).join('');
+      const emptyEl = document.querySelector(`[data-split3-empty="${CSS.escape(aid)}"]`);
+      if (emptyEl) emptyEl.classList.toggle('hidden', mine.length > 0);
+      if (mine.length > 0) {
+        const colBody = document.querySelector(`[data-split3-scroll="${CSS.escape(aid)}"]`);
+        if (colBody) colBody.scrollTop = colBody.scrollHeight;
+      }
+    });
+    syncRunningControls();
+    return;
+  }
+
+  const turns = state.chatFocusAgent === 'all'
+    ? allTurns
+    : allTurns.filter((t) => t.agent_id === state.chatFocusAgent);
+
   if (turns.length === 0) {
     container.innerHTML = '';
     syncRunningControls();
@@ -1623,43 +2103,7 @@ function renderLiveTurns() {
   const empty = $('chat-history')?.querySelector('.empty-hero');
   if (empty) empty.remove();
 
-  container.innerHTML = turns
-    .map((t) => {
-      const mk = modelKey(t.agent_id);
-      const hasText = Boolean(t.partial_text && t.partial_text.length > 0);
-      const steps = Array.isArray(t.steps) ? t.steps : [];
-      const stepsHtml = steps.length > 0
-        ? `<div class="stream-steps" data-live-steps="${esc(t.task_id)}">${steps.map((s) => `<span class="stream-step-item"><span class="step-ok">✓</span>${esc(s)}</span>`).join('')}</div>`
-        : `<div class="stream-steps hidden" data-live-steps="${esc(t.task_id)}"></div>`;
-      const inner = hasText
-        ? `<div class="stream-text" data-live-text="${esc(t.task_id)}">${renderRichText(t.partial_text)}<span class="stream-cursor"></span></div>`
-        : `<div class="stream-text" data-live-text="${esc(t.task_id)}"><div class="typing-dots"><span></span><span></span><span></span></div></div>`;
-      return `
-        <article class="turn-agent" data-live-row="${esc(t.task_id)}">
-          <div class="turn-avatar av-${mk}">${avatarGlyph(mk)}</div>
-          <div class="turn-body-col">
-            <div class="turn-head">
-              <div class="turn-head-left">
-                <span class="turn-nick who-${mk}">@${esc(t.agent_id)}</span>
-                ${roleTagHtml(mk, t.is_synthesis ? 'synthesis' : 'chat', t.agent_id)}
-              </div>
-            </div>
-            <div class="agent-prose turn-streaming">
-              <div class="stream-bar">
-                <span class="stream-bar-left">
-                  <span class="spinner"></span>
-                  <span data-live-status="${esc(t.task_id)}">${esc(formatLiveStatusLine(t))}</span>
-                </span>
-                <button type="button" class="btn-cut-inline" data-stop-room="true">■ 停止</button>
-              </div>
-              ${stepsHtml}
-              ${inner}
-            </div>
-          </div>
-        </article>
-      `;
-    })
-    .join('');
+  container.innerHTML = turns.map(renderSingleLiveTurnCard).join('');
 
   syncRunningControls();
   if (nearBottom) timeline.scrollTop = timeline.scrollHeight;
@@ -2071,13 +2515,97 @@ async function loadRoomsQuietly() {
 }
 
 /* ---------------- Project Workspaces, Charter Editor & Relay Threads ---------------- */
-function openNewProjectModal() {
+let newProjDirMode = 'auto';
+let newProjFolderTouched = false;
+
+function sanitizeProjFolderName(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/^[.\s-]+|[.\s-]+$/g, '')
+    .slice(0, 80);
+}
+
+function normalizeWinPathKey(p) {
+  return String(p || '').trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+}
+
+function findWorkspaceConflict(targetPath) {
+  const key = normalizeWinPathKey(targetPath);
+  if (!key) return null;
+  for (const p of (state.projects || [])) {
+    const pk = normalizeWinPathKey(p.workspace_dir);
+    if (!pk) continue;
+    if (pk === key) return { kind: 'exact', project: p };
+    if (key.startsWith(`${pk}\\`) || pk.startsWith(`${key}\\`)) return { kind: 'nested', project: p };
+  }
+  return null;
+}
+
+function setNewProjectDirMode(mode) {
+  newProjDirMode = mode === 'existing' ? 'existing' : 'auto';
+  $('new-proj-mode-auto')?.classList.toggle('active', newProjDirMode === 'auto');
+  $('new-proj-mode-existing')?.classList.toggle('active', newProjDirMode === 'existing');
+  $('new-proj-auto-block')?.classList.toggle('hidden', newProjDirMode !== 'auto');
+  $('new-proj-existing-block')?.classList.toggle('hidden', newProjDirMode !== 'existing');
+  updateNewProjectDirPreview();
+}
+
+function updateNewProjectDirPreview() {
+  const preview = $('new-proj-path-preview');
+  const warn = $('new-proj-conflict-warn');
+  let targetPath = '';
+
+  if (newProjDirMode === 'auto') {
+    const root = ($('new-proj-root')?.value || '').trim().replace(/[\\/]+$/, '');
+    const rawName = newProjFolderTouched
+      ? ($('new-proj-folder')?.value || '').trim()
+      : ($('new-proj-name')?.value || '').trim();
+    const safeFolder = sanitizeProjFolderName(rawName);
+    if (!newProjFolderTouched && $('new-proj-folder')) {
+      $('new-proj-folder').value = safeFolder;
+    }
+    if (root && safeFolder) {
+      targetPath = `${root}\\${safeFolder}`;
+      if (preview) preview.textContent = `将自动创建独立项目目录：${targetPath}`;
+    } else if (root) {
+      if (preview) preview.textContent = `输入项目名称后，将自动创建：${root}\\<项目文件夹>`;
+    } else {
+      if (preview) preview.textContent = '请先指定一个项目总根目录（例如 D:\\Projects）';
+    }
+  } else {
+    targetPath = ($('new-proj-ws')?.value || '').trim();
+  }
+
+  if (warn) {
+    const conflict = findWorkspaceConflict(targetPath);
+    if (conflict) {
+      warn.textContent = conflict.kind === 'exact'
+        ? `提醒：该目录已被已有项目「${conflict.project.name}」使用，共用同一文件夹会导致不同项目代码文件互串，建议更换项目名或独立目录。`
+        : `提醒：该目录与已有项目「${conflict.project.name}」（${conflict.project.workspace_dir}）存在父子嵌套关系，建议平级独立存放。`;
+      warn.classList.remove('hidden');
+    } else {
+      warn.classList.add('hidden');
+      warn.textContent = '';
+    }
+  }
+}
+
+async function openNewProjectModal() {
+  if (!state.appSettings) {
+    await loadAppSettings().catch(() => {});
+  }
+  newProjFolderTouched = false;
   $('new-proj-name').value = '';
   $('new-proj-first-room').value = '立项与方案对齐';
-  $('new-proj-ws').value = state.appSettings?.default_workspace || state.room?.workspace_dir || '';
+  $('new-proj-root').value = state.appSettings?.projects_root || '';
+  $('new-proj-folder').value = '';
+  $('new-proj-ws').value = '';
   $('new-proj-preset').value = 'blank';
   $('new-proj-goal').value = '';
   $('new-proj-stack').value = '';
+  setNewProjectDirMode('auto');
   $('new-project-modal').classList.remove('hidden');
   $('new-proj-name').focus();
 }
@@ -3269,6 +3797,14 @@ async function loadAppSettings() {
     ]);
     state.appSettings = s;
     state.desktopInfo = dInfo;
+    if (s.ui_font) {
+      applyFontPreference({
+        preset: s.ui_font,
+        customFamily: s.custom_font_family || '',
+        proseSize: s.prose_font_size || 15,
+        persist: false,
+      });
+    }
     if (s.last_release_check && !state.appUpdateReport) state.appUpdateReport = s.last_release_check;
     const verPill = $('sb-ver-pill');
     if (verPill && s.version) verPill.textContent = `v${s.version}`;
@@ -3365,7 +3901,45 @@ function renderSettingsView() {
     `;
   }
 
+  const teamRosterHtml = state.room?.participants?.length
+    ? `
+    <div class="settings-card">
+      <div class="settings-card-head">
+        <div>
+          <div class="settings-row-title" style="font-size:14px;">当前会话协作团队</div>
+          <div class="muted" style="margin-top:2px;">会话：${esc(state.room.title || '当前对话')} · 控制各 Agent 在本群的启用/静音状态与分工顺位</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn-secondary" style="height:28px;" data-open-roles-modal="true">分配角色与顺位</button>
+          <button type="button" class="btn-secondary" style="height:28px;" data-switch-view="ecology">查看本机生态</button>
+        </div>
+      </div>
+      <div class="settings-team-grid">
+        ${state.room.participants.map((p) => {
+          const mk = modelKey(p.agent_id);
+          const disc = state.discovery?.agents?.[p.agent_id];
+          const verTip = disc?.detected_version ? ` · v${disc.detected_version}` : '';
+          const roleShort = shortRoleBadge(p.role_hint, p.priority_rank);
+          return `
+            <div class="settings-team-item ${p.enabled ? '' : 'off'}" title="@${esc(p.agent_id)}${esc(verTip)} · ${esc(p.role_hint || p.name)}">
+              <div class="mini-avatar av-${mk}">${avatarGlyph(mk)}</div>
+              <div class="settings-team-meta">
+                <div class="settings-team-top">
+                  <span>@${esc(p.agent_id)}</span>
+                  <span class="dot ${esc(p.health_status)}"></span>
+                </div>
+                <div class="settings-team-role">${esc(roleShort)}${verTip ? ` · ${esc(verTip.replace(' · ', ''))}` : ''}</div>
+              </div>
+              <input type="checkbox" class="mini-toggle" ${p.enabled ? 'checked' : ''} title="在本群启用/静音" data-toggle-participant="${esc(p.agent_id)}" />
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>`
+    : '';
+
   el.innerHTML = `
+    ${teamRosterHtml}
     <div class="settings-card">
       <div class="settings-card-head">
         <div style="display:flex;align-items:center;gap:10px;">
@@ -3410,6 +3984,39 @@ function renderSettingsView() {
           <button type="button" class="seg-btn ${state.themePref === 'system' ? 'active' : ''}" data-set-theme="system">跟随系统</button>
         </div>
       </div>
+      <div class="settings-row" style="align-items:flex-start;">
+        <div>
+          <div class="settings-row-title">界面与对话字体</div>
+          <div class="muted">默认使用楷书；代码块与数字保持等宽，可一键切换或自选本机全部已安装字体</div>
+        </div>
+        <div class="font-picker-wrap">
+          <div class="font-preset-row">
+            ${Object.entries(FONT_PRESETS).map(([key, item]) => `
+              <button type="button" class="font-preset-btn ${state.fontPreset === key ? 'active' : ''}" style="font-family:${esc(item.stack)};" data-set-font-preset="${esc(key)}">${esc(item.label)}</button>
+            `).join('')}
+          </div>
+          <div class="font-custom-row">
+            <select id="settings-sys-font-select" title="从本机已安装的 Windows 字体中直接选取">
+              <option value="">${state.systemFontsLoaded ? `从本机 ${state.systemFonts.length} 种已安装字体中自选…` : '正在读取本机已安装字体…'}</option>
+              ${state.systemFonts.map((fn) => `<option value="${esc(fn)}" ${state.fontPreset === 'custom' && state.customFontFamily === fn ? 'selected' : ''}>${esc(fn)}</option>`).join('')}
+            </select>
+            <input id="settings-custom-font-input" type="text" value="${esc(state.customFontFamily || '')}" placeholder="或手动输入字体名（如 KaiTi）" />
+            <button type="button" class="btn-secondary" style="height:30px;" data-apply-custom-font="true">应用</button>
+          </div>
+          <div class="font-preview-sample">预览：工欲善其事，必先利其器 · 多 Agent 协作与分工校验 — AgentHub 123</div>
+        </div>
+      </div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-title">对话正文字号</div>
+          <div class="muted">楷书类字体建议 15px 或 16px，阅读更舒适</div>
+        </div>
+        <div class="seg-control">
+          <button type="button" class="seg-btn ${state.proseFontSize === 14 ? 'active' : ''}" data-set-prose-size="14">标准 14px</button>
+          <button type="button" class="seg-btn ${state.proseFontSize === 15 ? 'active' : ''}" data-set-prose-size="15">舒适 15px</button>
+          <button type="button" class="seg-btn ${state.proseFontSize === 16 ? 'active' : ''}" data-set-prose-size="16">偏大 16px</button>
+        </div>
+      </div>
       <div class="settings-row">
         <div>
           <div class="settings-row-title">Windows 开机自动启动</div>
@@ -3419,10 +4026,22 @@ function renderSettingsView() {
       </div>
       <div class="settings-row">
         <div style="flex:1;min-width:200px;">
-          <div class="settings-row-title">新建会话默认工作区</div>
-          <div class="muted">作为新建群聊的默认绑定本地 Windows 目录</div>
+          <div class="settings-row-title">项目总根目录（Projects Root）</div>
+          <div class="muted">新建项目时自动在此目录下创建独立同名文件夹，彻底避免不同项目代码互串</div>
         </div>
-        <div class="input-row" style="width:380px;max-width:100%;">
+        <div class="input-row" style="width:420px;max-width:100%;">
+          <input id="app-set-projects-root" type="text" value="${esc(s.projects_root || '')}" />
+          <button type="button" class="btn-secondary" style="height:30px;" data-pick-projects-root="true">浏览...</button>
+          <button type="button" class="btn-secondary" style="height:30px;" data-open-dir="${esc(s.projects_root || '')}">打开</button>
+          <button type="button" class="btn-secondary" style="height:30px;" data-save-projects-root="true">保存</button>
+        </div>
+      </div>
+      <div class="settings-row">
+        <div style="flex:1;min-width:200px;">
+          <div class="settings-row-title">独立对话默认工作区</div>
+          <div class="muted">仅用于不归属任何项目的独立临时群聊</div>
+        </div>
+        <div class="input-row" style="width:420px;max-width:100%;">
           <input id="app-set-default-ws" type="text" value="${esc(s.default_workspace || '')}" />
           <button type="button" class="btn-secondary" style="height:30px;" data-pick-default-ws="true">浏览...</button>
           <button type="button" class="btn-secondary" style="height:30px;" data-save-app-settings="true">保存</button>
@@ -3580,7 +4199,7 @@ function openRolesModal() {
 
 function openNewRoomModal() {
   $('new-room-title').value = '';
-  $('new-room-ws').value = state.room?.workspace_dir || '';
+  $('new-room-ws').value = state.appSettings?.default_workspace || state.appSettings?.projects_root || '';
   $('new-room-modal').classList.remove('hidden');
   $('new-room-title').focus();
 }
@@ -3745,6 +4364,10 @@ function updateScrollBottomBtn() {
   const tl = $('chat-timeline');
   const btn = $('btn-scroll-bottom');
   if (!tl || !btn) return;
+  if (state.chatLayout === 'split3') {
+    btn.classList.add('hidden');
+    return;
+  }
   const dist = tl.scrollHeight - tl.scrollTop - tl.clientHeight;
   btn.classList.toggle('hidden', dist < 180);
 }
@@ -3882,7 +4505,7 @@ document.addEventListener('click', async (e) => {
   const selectRoomEl = t.closest('[data-select-room]');
   if (selectRoomEl) { selectRoom(selectRoomEl.dataset.selectRoom); return; }
 
-  // Sidebar & header mention toggles
+  // Sidebar & header mention toggles (also used inside Settings -> Team Roster card)
   const togglePartEl = t.closest('[data-toggle-participant]');
   if (togglePartEl) {
     e.stopPropagation();
@@ -3894,6 +4517,30 @@ document.addEventListener('click', async (e) => {
     });
     toast(enabled ? `已启用 @${aid}` : `已静音 @${aid}`);
     await loadRooms();
+    if (state.view === 'settings') renderSettingsView();
+    return;
+  }
+
+  if (t.closest('[data-open-roles-modal]')) { openRolesModal(); return; }
+  const swViewBtn = t.closest('[data-switch-view]');
+  if (swViewBtn) { switchView(swViewBtn.dataset.switchView); return; }
+
+  const layoutBtn = t.closest('[data-chat-layout]');
+  if (layoutBtn) { setChatLayout(layoutBtn.dataset.chatLayout); return; }
+
+  const focusAgentBtn = t.closest('[data-focus-agent]');
+  if (focusAgentBtn) { setChatFocusAgent(focusAgentBtn.dataset.focusAgent); return; }
+
+  const quickAskBtn = t.closest('[data-quick-ask-agent]');
+  if (quickAskBtn) {
+    const aid = quickAskBtn.dataset.quickAskAgent;
+    const input = $('chat-input');
+    if (input && aid) {
+      input.value = `@${aid} `;
+      syncMentionToolbar();
+      autoResizeInput();
+      input.focus();
+    }
     return;
   }
 
@@ -4275,6 +4922,56 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  const fontPresetBtn = t.closest('[data-set-font-preset]');
+  if (fontPresetBtn) {
+    const key = fontPresetBtn.dataset.setFontPreset;
+    applyFontPreference({ preset: key, customFamily: state.customFontFamily, proseSize: state.proseFontSize, persist: true });
+    renderSettingsView();
+    toast(`已切换字体：${FONT_PRESETS[key]?.label || key}`);
+    return;
+  }
+
+  if (t.closest('[data-apply-custom-font]')) {
+    const selVal = $('settings-sys-font-select')?.value?.trim() || '';
+    const inpVal = $('settings-custom-font-input')?.value?.trim() || '';
+    const chosen = inpVal || selVal;
+    if (!chosen) { toast('请先选择或输入一个本机字体名称', 'err'); return; }
+    applyFontPreference({ preset: 'custom', customFamily: chosen, proseSize: state.proseFontSize, persist: true });
+    renderSettingsView();
+    toast(`已应用自选字体：${chosen}`);
+    return;
+  }
+
+  const proseSizeBtn = t.closest('[data-set-prose-size]');
+  if (proseSizeBtn) {
+    const sz = Number(proseSizeBtn.dataset.setProseSize) || 15;
+    applyFontPreference({ preset: state.fontPreset, customFamily: state.customFontFamily, proseSize: sz, persist: true });
+    renderSettingsView();
+    toast(`已切换正文字号：${sz}px`);
+    return;
+  }
+
+  if (t.closest('[data-pick-projects-root]')) {
+    const inp = $('app-set-projects-root');
+    if (inp) await pickFolderInto(inp);
+    return;
+  }
+
+  if (t.closest('[data-save-projects-root]')) {
+    try {
+      const res = await api('/api/app/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          projects_root: $('app-set-projects-root')?.value?.trim(),
+        }),
+      });
+      state.appSettings = res.settings;
+      renderSettingsView();
+      toast(`项目总根目录已保存：${res.settings.projects_root}`);
+    } catch (err) { toast(`保存失败: ${err.message}`, 'err'); }
+    return;
+  }
+
   if (t.closest('[data-pick-default-ws]')) {
     const inp = $('app-set-default-ws');
     if (inp) await pickFolderInto(inp);
@@ -4371,6 +5068,14 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('change', (e) => {
   const t = e.target;
   if (!(t instanceof HTMLElement)) return;
+  if (t.id === 'settings-sys-font-select' && t.value) {
+    const inp = $('settings-custom-font-input');
+    if (inp) inp.value = t.value;
+    applyFontPreference({ preset: 'custom', customFamily: t.value, proseSize: state.proseFontSize, persist: true });
+    renderSettingsView();
+    toast(`已切换本机字体：${t.value}`);
+    return;
+  }
   if (t.dataset.familyAgent) setAgentFamily(t.dataset.familyAgent, t.value);
   else if (t.dataset.modelAgent) setAgentRuntime(t.dataset.modelAgent, t.value, undefined);
   else if (t.dataset.toggleAutocheck !== undefined) {
@@ -4458,7 +5163,7 @@ $('cmd-palette-input').addEventListener('keydown', (e) => {
 });
 $('cmd-palette-modal').addEventListener('click', (e) => { if (e.target === $('cmd-palette-modal')) closeCommandPalette(); });
 
-$('btn-open-ecology').addEventListener('click', () => switchView('ecology'));
+$('btn-open-ecology')?.addEventListener('click', () => switchView('ecology'));
 $('status-discovery-btn').addEventListener('click', () => switchView('ecology'));
 $('status-balance-btn').addEventListener('click', () => switchView('spend'));
 $('status-spend-btn').addEventListener('click', () => switchView('spend'));
@@ -4742,7 +5447,7 @@ $('confirm-ok').addEventListener('click', async () => {
 
 // Roles Modal
 $('btn-assign-roles').addEventListener('click', openRolesModal);
-$('btn-sidebar-roles').addEventListener('click', openRolesModal);
+$('btn-sidebar-roles')?.addEventListener('click', openRolesModal);
 $('roles-close').addEventListener('click', () => $('roles-modal').classList.add('hidden'));
 $('roles-cancel').addEventListener('click', () => $('roles-modal').classList.add('hidden'));
 document.querySelectorAll('[data-role-preset]').forEach((b) => {
@@ -4826,26 +5531,62 @@ $('btn-save-settings').addEventListener('click', async () => {
 $('btn-new-project').addEventListener('click', openNewProjectModal);
 $('new-project-close').addEventListener('click', () => $('new-project-modal').classList.add('hidden'));
 $('new-project-cancel').addEventListener('click', () => $('new-project-modal').classList.add('hidden'));
-$('btn-new-proj-pick').addEventListener('click', () => pickFolderInto($('new-proj-ws')));
+$('new-proj-mode-auto').addEventListener('click', () => setNewProjectDirMode('auto'));
+$('new-proj-mode-existing').addEventListener('click', () => setNewProjectDirMode('existing'));
+$('new-proj-name').addEventListener('input', updateNewProjectDirPreview);
+$('new-proj-root').addEventListener('input', updateNewProjectDirPreview);
+$('new-proj-folder').addEventListener('input', () => {
+  newProjFolderTouched = $('new-proj-folder').value.trim().length > 0;
+  updateNewProjectDirPreview();
+});
+$('new-proj-ws').addEventListener('input', updateNewProjectDirPreview);
+$('btn-new-proj-pick-root').addEventListener('click', async () => {
+  await pickFolderInto($('new-proj-root'));
+  updateNewProjectDirPreview();
+});
+$('btn-new-proj-pick').addEventListener('click', async () => {
+  await pickFolderInto($('new-proj-ws'));
+  updateNewProjectDirPreview();
+});
 $('new-project-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
+    const name = $('new-proj-name').value.trim();
+    const payload = {
+      name,
+      preset: $('new-proj-preset').value,
+      initial_room_title: $('new-proj-first-room').value.trim() || '立项与方案对齐',
+      charter: {
+        goal: $('new-proj-goal').value.trim(),
+        stack: $('new-proj-stack').value.trim(),
+        stage: '立项与规划',
+      },
+    };
+    if (newProjDirMode === 'auto') {
+      payload.auto_create_dir = true;
+      payload.projects_root = $('new-proj-root').value.trim() || null;
+      payload.folder_name = $('new-proj-folder').value.trim() || name;
+      payload.save_projects_root = true;
+    } else {
+      const existingWs = $('new-proj-ws').value.trim();
+      if (!existingWs) {
+        toast('请先选择本机已有项目文件夹，或切回「自动新建文件夹」', 'err');
+        return;
+      }
+      payload.auto_create_dir = false;
+      payload.workspace_dir = existingWs;
+    }
     const res = await api('/api/projects', {
       method: 'POST',
-      body: JSON.stringify({
-        name: $('new-proj-name').value.trim(),
-        workspace_dir: $('new-proj-ws').value.trim() || null,
-        preset: $('new-proj-preset').value,
-        initial_room_title: $('new-proj-first-room').value.trim() || '立项与方案对齐',
-        charter: {
-          goal: $('new-proj-goal').value.trim(),
-          stack: $('new-proj-stack').value.trim(),
-          stage: '立项与规划',
-        },
-      }),
+      body: JSON.stringify(payload),
     });
+    if (res.projects_root && state.appSettings) {
+      state.appSettings.projects_root = res.projects_root;
+    }
     $('new-project-modal').classList.add('hidden');
-    toast(`已创建项目「${res.project.name}」`);
+    toast(res.created_dir
+      ? `已创建项目「${res.project.name}」并新建文件夹：${res.project.workspace_dir}`
+      : `已创建项目「${res.project.name}」（目录：${res.project.workspace_dir}）`);
     switchView('chat');
     await loadRooms();
     if (res.initial_room?.room_id) await selectRoom(res.initial_room.room_id);
@@ -4860,6 +5601,30 @@ $('btn-relay-thread').addEventListener('click', () => {
 });
 $('charter-modal-close').addEventListener('click', () => $('project-charter-modal').classList.add('hidden'));
 $('charter-modal-cancel').addEventListener('click', () => $('project-charter-modal').classList.add('hidden'));
+$('btn-auto-fill-charter')?.addEventListener('click', async () => {
+  $('project-charter-modal').classList.add('hidden');
+  if (!state.currentRoomId) return;
+  if (isRoomGenerating()) { toast('当前有成员正在回复中，请稍候'); return; }
+  try {
+    const res = await api(`/api/rooms/${state.currentRoomId}/synthesize`, {
+      method: 'POST',
+      body: JSON.stringify({
+        note: '请根据以上对话共识，立即调用工具将本项目的核心目标(goal)、技术栈(stack)、工程边界与规范(rules)、当前阶段(stage)，以及 @claude / @codex / @agy 三位成员的明确岗位、负责目录与职责边界完整写入项目章程。',
+      }),
+    });
+    if (res.user_message) {
+      state.messages.push(res.user_message);
+      state.lastRenderSig = '';
+      renderMessages();
+    }
+    for (const lt of (res.live_turns || [])) {
+      state.liveTurns.set(lt.task_id, { ...lt, started_ms: Date.parse(lt.started_at || '') || Date.now() });
+    }
+    state.activeRounds.push({ round_id: res.round_id, hops_used: 1, max_hops: 1 });
+    renderLiveTurns();
+    toast('已派发主控按当前对话自动提炼并落盘章程与分工');
+  } catch (err) { toast(`触发失败: ${err.message}`, 'err'); }
+});
 $('btn-ch-pick-ws').addEventListener('click', () => pickFolderInto($('ch-ws')));
 $('btn-save-charter').addEventListener('click', async () => {
   const pid = state.activeCharterProjectId;
@@ -5103,6 +5868,7 @@ document.addEventListener('keydown', (e) => {
     if (localStorage.getItem(`${LS_PREFIX}sb_collapsed`) === '1') {
       $('app-frame').classList.add('sidebar-collapsed');
     }
+    applyFontPreference({ persist: false });
     await applyTheme(state.themePref, false);
     await loadHealthAndDiscovery(true);
     await loadRooms();

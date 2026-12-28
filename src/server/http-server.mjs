@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import zlib from 'node:zlib';
@@ -516,6 +517,11 @@ export class GatewayHttpServer {
       }
 
       // ---- App Settings & GitHub Releases Update APIs ----
+      if (req.method === 'GET' && pathname === '/api/system/fonts' && this.appUpdateService) {
+        const fonts = await this.appUpdateService.listSystemFonts();
+        return this.sendJson(res, 200, { fonts }, req);
+      }
+
       if (req.method === 'GET' && pathname === '/api/app/settings' && this.appUpdateService) {
         return this.sendJson(res, 200, this.appUpdateService.getInfo(), req);
       }
@@ -560,7 +566,52 @@ export class GatewayHttpServer {
       if (req.method === 'POST' && pathname === '/api/projects' && this.projectService) {
         const body = await this.readJsonBody(req);
         let validatedWs = null;
-        if (body.workspace_dir) {
+        let createdDir = false;
+        const autoCreateDir = body.auto_create_dir === true || (body.auto_create_dir !== false && !body.workspace_dir);
+
+        if (autoCreateDir) {
+          const fallbackRoot = this.appUpdateService?.getInfo()?.projects_root
+            || path.win32.join(os.homedir(), 'AgentHubProjects');
+          const rawRoot = String(body.projects_root || fallbackRoot).trim();
+          const resolvedRoot = path.win32.resolve(rawRoot);
+          const driveRoot = path.win32.parse(resolvedRoot).root;
+          if (!driveRoot || !fs.existsSync(driveRoot)) {
+            throw Object.assign(new Error(`项目总根目录所在盘符不存在: ${resolvedRoot}`), { status: 400 });
+          }
+
+          const rawFolder = String(body.folder_name || body.name || '').trim();
+          let safeFolder = rawFolder
+            .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '-')
+            .replace(/\s+/g, '-')
+            .replace(/^[.\s-]+|[.\s-]+$/g, '')
+            .slice(0, 80);
+          if (!safeFolder || safeFolder === '.' || safeFolder === '..' || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(safeFolder)) {
+            safeFolder = `project-${Date.now().toString(36)}`;
+          }
+
+          const targetDir = path.win32.resolve(resolvedRoot, safeFolder);
+          const rel = path.win32.relative(resolvedRoot, targetDir);
+          if (!rel || rel.startsWith('..') || path.win32.isAbsolute(rel)) {
+            throw Object.assign(new Error(`非法项目子目录名: ${rawFolder}`), { status: 400 });
+          }
+
+          const existedBefore = fs.existsSync(targetDir);
+          fs.mkdirSync(targetDir, { recursive: true });
+          createdDir = !existedBefore;
+
+          if (body.projects_root && body.save_projects_root !== false && this.appUpdateService) {
+            try { this.appUpdateService.saveSettings({ projects_root: resolvedRoot }); } catch { /* non-fatal */ }
+          }
+
+          validatedWs = this.permissionService.checkPathAccess({
+            actorId: 'user',
+            rawPath: targetDir,
+            mode: 'read',
+            allowedPaths: [targetDir],
+            deniedPaths: [],
+            allowNonExistent: false,
+          });
+        } else if (body.workspace_dir) {
           validatedWs = this.permissionService.checkPathAccess({
             actorId: 'user',
             rawPath: body.workspace_dir,
@@ -570,6 +621,7 @@ export class GatewayHttpServer {
             allowNonExistent: false,
           });
         }
+
         const out = this.projectService.createProject({
           name: body.name,
           description: body.description,
@@ -580,7 +632,11 @@ export class GatewayHttpServer {
           createInitialRoom: body.create_initial_room !== false,
           initialRoomTitle: body.initial_room_title || '立项与方案对齐',
         });
-        return this.sendJson(res, 201, out, req);
+        return this.sendJson(res, 201, {
+          ...out,
+          created_dir: createdDir,
+          projects_root: this.appUpdateService?.getInfo()?.projects_root || null,
+        }, req);
       }
 
       const projRolesMatch = pathname.match(/^\/api\/projects\/([^/]+)\/roles$/);

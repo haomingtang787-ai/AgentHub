@@ -152,7 +152,7 @@ export class ProjectService {
     }
     const projectId = newId('prj');
     const ts = nowIso();
-    const effectiveWs = String(workspaceDir || process.env.GATEWAY_DEFAULT_WORKSPACE || this.config.workspace_root).trim();
+    const effectiveWs = String(workspaceDir || this.roomService?.getDefaultWorkspace?.() || process.env.GATEWAY_DEFAULT_WORKSPACE || this.config.workspace_root).trim();
     const enabledAgents = this.registryService.listAgents({ enabledOnly: true });
     const initialRoles = this.buildInitialRoles(enabledAgents, { preset, roles });
 
@@ -168,9 +168,9 @@ export class ProjectService {
         cleanName,
         String(description || '').trim().slice(0, 400),
         effectiveWs,
-        String(charter?.goal || '').trim().slice(0, 1000),
-        String(charter?.stack || '').trim().slice(0, 400),
-        String(charter?.rules || '').trim().slice(0, 1200),
+        String(charter?.goal || '').trim().slice(0, 1500),
+        String(charter?.stack || '').trim().slice(0, 1000),
+        String(charter?.rules || '').trim().slice(0, 2500),
         String(charter?.stage || '立项与规划').trim().slice(0, 80),
         String(charter?.decisions || '').trim().slice(0, 2500),
         ts,
@@ -233,9 +233,9 @@ export class ProjectService {
     const nextWs = patch.workspace_dir !== undefined && String(patch.workspace_dir).trim()
       ? String(patch.workspace_dir).trim()
       : cur.workspace_dir;
-    const nextGoal = ch.goal !== undefined ? String(ch.goal).trim().slice(0, 1000) : cur.charter.goal;
-    const nextStack = ch.stack !== undefined ? String(ch.stack).trim().slice(0, 400) : cur.charter.stack;
-    const nextRules = ch.rules !== undefined ? String(ch.rules).trim().slice(0, 1200) : cur.charter.rules;
+    const nextGoal = ch.goal !== undefined ? String(ch.goal).trim().slice(0, 1500) : cur.charter.goal;
+    const nextStack = ch.stack !== undefined ? String(ch.stack).trim().slice(0, 1000) : cur.charter.stack;
+    const nextRules = ch.rules !== undefined ? String(ch.rules).trim().slice(0, 2500) : cur.charter.rules;
     const nextStage = ch.stage !== undefined && String(ch.stage).trim()
       ? String(ch.stage).trim().slice(0, 80)
       : cur.charter.stage;
@@ -435,6 +435,36 @@ export class ProjectService {
   }
 
   /**
+   * Checks which core charter pillars (goal / stack / rules / assigned team roles & boundaries)
+   * are still blank so the orchestrator can proactively prompt agents to fill and commit them.
+   */
+  getCharterGaps(project) {
+    if (!project) return { missing_fields: [], unassigned_agents: [], is_incomplete: false };
+    const ch = project.charter || {};
+    const missing = [];
+    if (!String(ch.goal || '').trim()) missing.push('核心目标(goal)');
+    if (!String(ch.stack || '').trim()) missing.push('技术栈(stack)');
+    if (!String(ch.rules || '').trim()) missing.push('工程规范与边界(rules)');
+
+    const activeRoles = (project.roles || []).filter((r) => r.enabled);
+    const unassigned = activeRoles
+      .filter((r) => {
+        const title = String(r.role_title || '').trim();
+        const own = String(r.ownership_paths || '').trim();
+        const resp = String(r.responsibilities || '').trim();
+        return !title || /待协商|待分工|未分配/.test(title) || (!own && !resp);
+      })
+      .map((r) => `@${r.agent_id}`);
+    if (unassigned.length > 0) missing.push(`团队岗位与目录边界(roles: ${unassigned.join('、')})`);
+
+    return {
+      missing_fields: missing,
+      unassigned_agents: unassigned,
+      is_incomplete: missing.length > 0,
+    };
+  }
+
+  /**
    * Builds a compact, always-pinned Project Charter & Ownership block injected into EVERY agent turn
    * inside any thread of this Project — prevents context drift across 50+ turns or new threads!
    */
@@ -445,18 +475,19 @@ export class ProjectService {
     const lines = [
       `【项目章程与固定分工契约 · 项目「${project.name}」（跨对话永久生效，严禁越权互踩他人负责的文件）】`,
       `- 当前阶段：${ch.stage || '立项与规划'}｜工作区：${project.workspace_dir}`,
+      `- 核心目标：${ch.goal || '【尚未填写】'}`,
+      `- 技术栈：${ch.stack || '【尚未填写】'}`,
+      `- 工程边界与规范：${ch.rules || '【尚未填写】'}`,
     ];
-    if (ch.goal) lines.push(`- 项目目标：${ch.goal}`);
-    if (ch.stack) lines.push(`- 技术栈：${ch.stack}`);
     if (activeRoles.length > 0) {
       lines.push('- 团队分工与目录所有权：');
       for (const r of activeRoles) {
-        const own = r.ownership_paths ? `｜负责目录: ${r.ownership_paths}` : '';
+        const title = r.role_title && !/待协商/.test(r.role_title) ? r.role_title : '待协商分工';
+        const own = r.ownership_paths ? `｜负责目录: ${r.ownership_paths}` : '｜负责目录: 待定';
         const resp = r.responsibilities ? `｜职责: ${r.responsibilities}` : '';
-        lines.push(`  · #${r.priority_rank} @${r.agent_id}【${r.role_title || '待协商'}】${own}${resp}`);
+        lines.push(`  · #${r.priority_rank} @${r.agent_id}【${title}】${own}${resp}`);
       }
     }
-    if (ch.rules) lines.push(`- 工程规范与约束：${ch.rules}`);
     if (ch.decisions) {
       const tail = ch.decisions.length > 900 ? `…\n${ch.decisions.slice(-900)}` : ch.decisions;
       lines.push(`- 关键决策与历史交接：\n${tail}`);

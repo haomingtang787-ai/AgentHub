@@ -3,6 +3,41 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
+const DEFAULT_DIRECT_NO_PROXY = [
+  '127.0.0.1',
+  'localhost',
+  '::1',
+  'api.deepseek.com',
+  '.deepseek.com',
+  '.moonshot.cn',
+  '.siliconflow.cn',
+  '.bigmodel.cn',
+  '.aliyuncs.com',
+  '.volces.com',
+  '.minimaxi.com',
+  '.baichuan-ai.com',
+  '.lingyiwanwu.com',
+  '.stepfun.com',
+];
+
+function mergeNoProxyLists(...rawValues) {
+  const seen = new Set();
+  const out = [];
+  for (const val of rawValues) {
+    if (!val) continue;
+    for (const part of String(val).split(/[,;\s]+/)) {
+      const item = part.trim();
+      if (!item) continue;
+      const key = item.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(item);
+      }
+    }
+  }
+  return out.join(',');
+}
+
 /**
  * Builds a minimal, case-insensitive Windows environment block using strict allowlisting.
  * Prevents leaking unrelated host secrets into child agent processes.
@@ -69,10 +104,17 @@ export function buildSanitizedWindowsEnv({
     }
   }
 
-  // Always bypass local proxy for 127.0.0.1 loopback gateway calls
-  if (!Object.keys(out).some((k) => k.toUpperCase() === 'NO_PROXY')) {
-    setCaseInsensitive('NO_PROXY', '127.0.0.1,localhost,::1');
-  }
+  // Always merge loopback + China-direct API domains into NO_PROXY while preserving
+  // host proxy routing for overseas endpoints (OpenAI/ChatGPT/Anthropic/Google).
+  const parentNoProxy = parentMap.get('NO_PROXY')?.value || '';
+  const currentNoProxyKey = Object.keys(out).find((k) => k.toUpperCase() === 'NO_PROXY');
+  const currentNoProxy = currentNoProxyKey ? out[currentNoProxyKey] : '';
+  const mergedNoProxy = mergeNoProxyLists(
+    DEFAULT_DIRECT_NO_PROXY.join(','),
+    parentNoProxy,
+    currentNoProxy
+  );
+  setCaseInsensitive('NO_PROXY', mergedNoProxy);
 
   return out;
 }
