@@ -178,7 +178,6 @@ export class AppUpdateService {
 
   loadSettings() {
     const defaults = {
-      github_repo: this.pkgMeta.github_repo,
       default_workspace: process.env.GATEWAY_DEFAULT_WORKSPACE || this.config.workspace_root,
       auto_check_updates: false,
       updated_at: null,
@@ -187,7 +186,6 @@ export class AppUpdateService {
       if (fs.existsSync(this.settingsPath)) {
         const parsed = JSON.parse(fs.readFileSync(this.settingsPath, 'utf8'));
         return {
-          github_repo: sanitizeRepoSlug(parsed.github_repo) || defaults.github_repo,
           default_workspace: String(parsed.default_workspace || defaults.default_workspace).trim() || defaults.default_workspace,
           auto_check_updates: Boolean(parsed.auto_check_updates),
           updated_at: parsed.updated_at || null,
@@ -199,11 +197,6 @@ export class AppUpdateService {
 
   saveSettings(patch = {}) {
     const cur = this.loadSettings();
-    if (patch.github_repo !== undefined) {
-      const slug = sanitizeRepoSlug(patch.github_repo);
-      if (!slug) throw Object.assign(new Error('GitHub 仓库格式无效，应为 owner/repo'), { status: 400 });
-      cur.github_repo = slug;
-    }
     if (patch.default_workspace !== undefined) {
       const ws = String(patch.default_workspace || '').trim();
       if (ws && !fs.existsSync(ws)) {
@@ -231,11 +224,13 @@ export class AppUpdateService {
 
   getInfo() {
     this.settings = this.loadSettings();
+    const repo = this.pkgMeta.github_repo;
     return {
       app_name: this.pkgMeta.name,
       version: this.pkgMeta.version,
-      github_repo: this.settings.github_repo,
-      release_page_url: `https://github.com/${this.settings.github_repo}/releases`,
+      github_repo: repo,
+      update_source_locked: true,
+      release_page_url: `https://github.com/${repo}/releases`,
       default_workspace: this.settings.default_workspace,
       auto_check_updates: this.settings.auto_check_updates,
       data_dir: this.config.storage.data_dir,
@@ -247,8 +242,7 @@ export class AppUpdateService {
   }
 
   async checkForUpdates() {
-    this.settings = this.loadSettings();
-    const repo = this.settings.github_repo;
+    const repo = this.pkgMeta.github_repo;
     const url = `https://api.github.com/repos/${repo}/releases/latest`;
 
     try {

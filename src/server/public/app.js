@@ -3227,18 +3227,11 @@ function renderSettingsView() {
       </div>
       ${releaseBoxHtml}
       <div class="settings-row">
-        <div style="flex:1;min-width:220px;">
-          <div class="settings-row-title">更新源 GitHub 仓库</div>
-          <div class="muted">通过 GitHub Releases API 检测新版本并支持 SHA-256 校验覆盖更新</div>
+        <div>
+          <div class="settings-row-title">启动时自动检查应用更新</div>
+          <div class="muted">固定官方更新源 <code>${esc(s.github_repo)}</code>（GitHub Releases + SHA-256 校验，默认仅手动检查）</div>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <input id="app-set-repo" type="text" value="${esc(s.github_repo)}" style="width:240px;height:30px;padding:0 9px;border-radius:7px;border:1px solid var(--line-hi);background:var(--surface-2);color:var(--ink);font-family:var(--mono);font-size:12px;" />
-          <label class="check-row" style="font-size:12px;">
-            <input id="app-set-autocheck" type="checkbox" ${s.auto_check_updates ? 'checked' : ''} />
-            <span>启动时自动检查</span>
-          </label>
-          <button type="button" class="btn-secondary" style="height:30px;" data-save-app-settings="true">保存</button>
-        </div>
+        <input class="mini-toggle" type="checkbox" ${s.auto_check_updates ? 'checked' : ''} data-toggle-autocheck="true" />
       </div>
     </div>
 
@@ -4056,14 +4049,12 @@ document.addEventListener('click', async (e) => {
       const res = await api('/api/app/settings', {
         method: 'PUT',
         body: JSON.stringify({
-          github_repo: $('app-set-repo')?.value?.trim(),
           default_workspace: $('app-set-default-ws')?.value?.trim(),
-          auto_check_updates: Boolean($('app-set-autocheck')?.checked),
         }),
       });
       state.appSettings = res.settings;
       renderSettingsView();
-      toast('应用设置已保存');
+      toast('默认工作区已保存');
     } catch (err) { toast(`保存失败: ${err.message}`, 'err'); }
     return;
   }
@@ -4145,6 +4136,18 @@ document.addEventListener('change', (e) => {
   if (!(t instanceof HTMLElement)) return;
   if (t.dataset.familyAgent) setAgentFamily(t.dataset.familyAgent, t.value);
   else if (t.dataset.modelAgent) setAgentRuntime(t.dataset.modelAgent, t.value, undefined);
+  else if (t.dataset.toggleAutocheck !== undefined) {
+    api('/api/app/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ auto_check_updates: t.checked }),
+    }).then((res) => {
+      state.appSettings = res.settings;
+      toast(t.checked ? '已开启启动时自动检查更新' : '已关闭启动时自动检查更新');
+    }).catch((err) => {
+      t.checked = !t.checked;
+      toast(`保存失败: ${err.message}`, 'err');
+    });
+  }
   else if (t.dataset.toggleLoginItem !== undefined && isElectron && window.agentHubDesktop?.setLaunchAtLogin) {
     window.agentHubDesktop.setLaunchAtLogin(t.checked).then((res) => {
       if (state.desktopInfo) state.desktopInfo.launchAtLogin = Boolean(res.launchAtLogin);
