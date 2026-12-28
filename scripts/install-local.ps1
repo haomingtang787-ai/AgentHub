@@ -31,9 +31,15 @@ $tempStage = $null
 try {
   # 1. Resolve installation source (Local dist dir, ZIP file, or GitHub Releases latest)
   if ($FromGitHub) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     Write-Host "[1/5] Querying GitHub Releases ($Repo)..." -ForegroundColor Yellow
-    $headers = @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'AgentHub-Installer/1.0' }
-    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers $headers -TimeoutSec 15
+    $apiUrl = "https://api.github.com/repos/$Repo/releases/latest"
+    $relRaw = (& curl.exe -fsSL --noproxy '*' --ssl-no-revoke -m 15 -H 'Accept: application/vnd.github+json' -H 'User-Agent: AgentHub-Installer/1.0' $apiUrl 2>$null) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or -not $relRaw) {
+      $relRaw = (& curl.exe -fsSL --ssl-no-revoke -m 15 -H 'Accept: application/vnd.github+json' -H 'User-Agent: AgentHub-Installer/1.0' $apiUrl 2>$null) -join "`n"
+    }
+    if (-not $relRaw) { throw "Failed to query GitHub Releases for $Repo" }
+    $rel = $relRaw | ConvertFrom-Json
     $asset = $rel.assets | Where-Object { $_.name -match 'AgentHub.*win32-x64.*\.zip$' } | Select-Object -First 1
     if (-not $asset) { $asset = $rel.assets | Where-Object { $_.name -match '\.zip$' } | Select-Object -First 1 }
     if (-not $asset) { throw "No Windows ZIP asset found in latest release $($rel.tag_name)" }
@@ -42,11 +48,18 @@ try {
     New-Item -ItemType Directory -Path $dlDir -Force | Out-Null
     $ZipPath = Join-Path $dlDir $asset.name
     Write-Host "      Downloading $($asset.name) ($([Math]::Round($asset.size / 1MB, 1)) MB)..."
-    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $ZipPath -Headers $headers -UseBasicParsing
+    & curl.exe -fsSL --noproxy '*' --ssl-no-revoke -m 180 -H 'User-Agent: AgentHub-Installer/1.0' -o $ZipPath $asset.browser_download_url
+    if ($LASTEXITCODE -ne 0) {
+      & curl.exe -fsSL --ssl-no-revoke -m 180 -H 'User-Agent: AgentHub-Installer/1.0' -o $ZipPath $asset.browser_download_url
+      if ($LASTEXITCODE -ne 0) { throw "Failed to download $($asset.browser_download_url)" }
+    }
 
     $shaAsset = $rel.assets | Where-Object { $_.name -match 'SHA256' } | Select-Object -First 1
     if ($shaAsset) {
-      $shaText = (Invoke-WebRequest -Uri $shaAsset.browser_download_url -Headers $headers -UseBasicParsing).Content
+      $shaText = (& curl.exe -fsSL --noproxy '*' --ssl-no-revoke -m 15 -H 'User-Agent: AgentHub-Installer/1.0' $shaAsset.browser_download_url 2>$null) -join "`n"
+      if ($LASTEXITCODE -ne 0 -or -not $shaText) {
+        $shaText = (& curl.exe -fsSL --ssl-no-revoke -m 15 -H 'User-Agent: AgentHub-Installer/1.0' $shaAsset.browser_download_url 2>$null) -join "`n"
+      }
       $line = ($shaText -split "`r?`n") | Where-Object { $_ -match [regex]::Escape($asset.name) } | Select-Object -First 1
       if ($line) {
         $expected = ($line.Trim() -split '\s+')[0].ToLower()

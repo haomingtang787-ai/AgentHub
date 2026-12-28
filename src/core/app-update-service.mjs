@@ -2,8 +2,113 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { nowIso } from './ids.mjs';
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * Windows-native resilient HTTPS GET (handles direct, system-proxy, and TLS Schannel quirks).
+ * Tries: 1) curl.exe direct (--noproxy * --ssl-no-revoke) -> 2) curl.exe default -> 3) Node fetch() -> 4) gh api (for GitHub).
+ */
+async function fetchTextResilient(url, { headers = {}, timeoutMs = 10000, ghApiPath = null } = {}) {
+  const hdrArgs = Object.entries(headers).flatMap(([k, v]) => ['-H', `${k}: ${v}`]);
+  const sec = Math.max(4, Math.round(timeoutMs / 1000));
+  const errors = [];
+
+  // 1. Native Windows curl.exe direct (bypass broken/stale local proxy first)
+  for (const mode of ['direct', 'default']) {
+    try {
+      const args = [
+        '-sSL',
+        '--ssl-no-revoke',
+        '--max-time', String(sec),
+        '-w', '\n__HTTP_STATUS__:%{http_code}',
+        ...(mode === 'direct' ? ['--noproxy', '*'] : []),
+        ...hdrArgs,
+        url,
+      ];
+      const { stdout } = await execFileAsync('curl.exe', args, {
+        encoding: 'utf8',
+        timeout: timeoutMs + 2500,
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
+      });
+      const marker = '\n__HTTP_STATUS__:';
+      const idx = stdout.lastIndexOf(marker);
+      if (idx >= 0) {
+        const status = Number(stdout.slice(idx + marker.length).trim());
+        const body = stdout.slice(0, idx);
+        if (status > 0) return { status, text: body, transport: `curl-${mode}` };
+      }
+    } catch (err) {
+      errors.push(`curl-${mode}: ${err?.message?.split('\n')[0] || 'failed'}`);
+    }
+  }
+
+  // 2. Node built-in fetch fallback
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { headers, signal: controller.signal });
+      const text = await res.text();
+      return { status: res.status, text, transport: 'node-fetch' };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    errors.push(`fetch: ${err?.message || 'failed'}`);
+  }
+
+  // 3. Optional gh CLI fallback for GitHub API when user has gh authenticated
+  if (ghApiPath) {
+    try {
+      const { stdout } = await execFileAsync('gh', ['api', ghApiPath], {
+        encoding: 'utf8',
+        timeout: timeoutMs + 2000,
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
+      });
+      return { status: 200, text: stdout, transport: 'gh-api' };
+    } catch (err) {
+      errors.push(`gh: ${err?.message?.split('\n')[0] || 'failed'}`);
+    }
+  }
+
+  throw new Error(`无法连接更新服务器 (${errors.join(' | ').slice(0, 220)})`);
+}
+
+async function downloadFileResilient(url, destPath, { userAgent = 'AgentHub/1.0.0', timeoutMs = 180000 } = {}) {
+  const sec = Math.max(30, Math.round(timeoutMs / 1000));
+  const errors = [];
+  for (const mode of ['direct', 'default']) {
+    try {
+      const args = [
+        '-fsSL',
+        '--ssl-no-revoke',
+        '--max-time', String(sec),
+        ...(mode === 'direct' ? ['--noproxy', '*'] : []),
+        '-H', `User-Agent: ${userAgent}`,
+        '-o', destPath,
+        url,
+      ];
+      await execFileAsync('curl.exe', args, {
+        encoding: 'utf8',
+        timeout: timeoutMs + 5000,
+        windowsHide: true,
+      });
+      if (fs.existsSync(destPath) && fs.statSync(destPath).size > 1024) return;
+    } catch (err) {
+      errors.push(`curl-${mode}: ${err?.message?.split('\n')[0] || 'failed'}`);
+    }
+  }
+
+  const res = await fetch(url, { headers: { 'User-Agent': userAgent } });
+  if (!res.ok) throw new Error(`HTTP ${res.status} (${errors.join(' | ')})`);
+  fs.writeFileSync(destPath, Buffer.from(await res.arrayBuffer()));
+}
 
 function compareSemver(a, b) {
   const pa = String(a || '0.0.0').replace(/^v/i, '').split(/[-.]/).slice(0, 3).map((x) => Number(x) || 0);
@@ -145,16 +250,15 @@ export class AppUpdateService {
     this.settings = this.loadSettings();
     const repo = this.settings.github_repo;
     const url = `https://api.github.com/repos/${repo}/releases/latest`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
 
     try {
-      const res = await fetch(url, {
+      const res = await fetchTextResilient(url, {
         headers: {
           Accept: 'application/vnd.github+json',
           'User-Agent': `AgentHub/${this.pkgMeta.version}`,
         },
-        signal: controller.signal,
+        timeoutMs: 10000,
+        ghApiPath: `repos/${repo}/releases/latest`,
       });
 
       if (res.status === 404) {
@@ -173,11 +277,11 @@ export class AppUpdateService {
         return report;
       }
 
-      if (!res.ok) {
+      if (res.status < 200 || res.status >= 300) {
         throw new Error(`GitHub API 返回 HTTP ${res.status}`);
       }
 
-      const rel = await res.json();
+      const rel = JSON.parse(res.text);
       const latestTag = String(rel.tag_name || '').trim();
       const latestVer = latestTag.replace(/^v/i, '');
       const assets = Array.isArray(rel.assets) ? rel.assets : [];
@@ -199,6 +303,7 @@ export class AppUpdateService {
         release_notes: String(rel.body || '').slice(0, 4000),
         published_at: rel.published_at || null,
         release_url: rel.html_url || `https://github.com/${repo}/releases`,
+        transport: res.transport,
         asset: zipAsset
           ? {
               name: zipAsset.name,
@@ -213,8 +318,6 @@ export class AppUpdateService {
     } catch (err) {
       const msg = err?.name === 'AbortError' ? '连接 GitHub Releases 超时' : (err?.message || '检查更新失败');
       throw Object.assign(new Error(msg), { status: 502 });
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -236,23 +339,26 @@ export class AppUpdateService {
     fs.mkdirSync(updatesDir, { recursive: true });
     const zipPath = path.win32.join(updatesDir, path.win32.basename(check.asset.name));
 
-    // Download release zip
-    const res = await fetch(check.asset.download_url, {
-      headers: { 'User-Agent': `AgentHub/${this.pkgMeta.version}` },
-    });
-    if (!res.ok) {
-      throw Object.assign(new Error(`下载安装包失败: HTTP ${res.status}`), { status: 502 });
+    // Download release zip via resilient Windows transport
+    try {
+      await downloadFileResilient(check.asset.download_url, zipPath, {
+        userAgent: `AgentHub/${this.pkgMeta.version}`,
+        timeoutMs: 180000,
+      });
+    } catch (err) {
+      throw Object.assign(new Error(`下载安装包失败: ${err.message}`), { status: 502 });
     }
-    const buf = Buffer.from(await res.arrayBuffer());
-    fs.writeFileSync(zipPath, buf);
 
     // Verify SHA-256 if SHA256SUMS.txt exists on the Release
     let verifiedSha256 = await sha256File(zipPath);
     if (check.sha256_url) {
       try {
-        const sRes = await fetch(check.sha256_url, { headers: { 'User-Agent': `AgentHub/${this.pkgMeta.version}` } });
-        if (sRes.ok) {
-          const lines = (await sRes.text()).split(/\r?\n/);
+        const sRes = await fetchTextResilient(check.sha256_url, {
+          headers: { 'User-Agent': `AgentHub/${this.pkgMeta.version}` },
+          timeoutMs: 12000,
+        });
+        if (sRes.status >= 200 && sRes.status < 300) {
+          const lines = sRes.text.split(/\r?\n/);
           const matchLine = lines.find((l) => l.toLowerCase().includes(check.asset.name.toLowerCase()));
           if (matchLine) {
             const expected = matchLine.trim().split(/\s+/)[0].toLowerCase();
