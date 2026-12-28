@@ -410,18 +410,28 @@ export class ProjectService {
     return { room: this.roomService.getRoom(room.room_id), project: refreshedProj };
   }
 
-  deleteProject(projectId, { deleteRooms = false } = {}) {
+  deleteProject(projectId, { deleteRooms = false, actorId = 'user', traceId = null } = {}) {
     const cur = this.getProject(projectId);
     if (!cur) throw Object.assign(new Error(`Project not found: ${projectId}`), { status: 404 });
+    let deletedRooms = 0;
     this.db.inTransaction(() => {
       if (deleteRooms) {
-        this.db.prepare("DELETE FROM rooms WHERE project_id = ? AND room_id != 'room_default'").run(projectId);
+        const res = this.db.prepare("DELETE FROM rooms WHERE project_id = ? AND room_id != 'room_default'").run(projectId);
+        deletedRooms = Number(res?.changes || 0);
       } else {
         this.db.prepare('UPDATE rooms SET project_id = NULL WHERE project_id = ?').run(projectId);
       }
       this.db.prepare('DELETE FROM projects WHERE project_id = ?').run(projectId);
     });
-    return { deleted: true, project_id: projectId };
+    this.eventBus?.emit({
+      traceId: traceId || projectId,
+      taskId: null,
+      eventType: 'project.deleted',
+      actorType: actorId === 'user' ? 'user' : 'worker_agent',
+      actorId,
+      payload: { project_id: projectId, delete_rooms: Boolean(deleteRooms), deleted_rooms: deletedRooms },
+    });
+    return { deleted: true, project_id: projectId, deleted_rooms: deletedRooms };
   }
 
   /**

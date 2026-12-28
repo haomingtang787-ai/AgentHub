@@ -3633,7 +3633,7 @@ function connectSse() {
   };
 
   const durable = [
-    'room.message', 'project.created', 'project.updated', 'project.roles_updated',
+    'room.message', 'project.created', 'project.updated', 'project.roles_updated', 'project.deleted',
     'task.created', 'task.started', 'task.completed', 'task.failed',
     'task.canceled', 'approval.requested', 'approval.approved', 'approval.rejected',
     'patch.approval_requested', 'patch.applied', 'patch.rejected', 'patch.rolled_back',
@@ -3643,9 +3643,14 @@ function connectSse() {
     es.addEventListener(name, (msg) => {
       const ev = JSON.parse(msg.data);
       appendEvent(ev);
-      if (name === 'project.created' || name === 'project.updated' || name === 'project.roles_updated') {
+      if (name === 'project.created' || name === 'project.updated' || name === 'project.roles_updated' || name === 'project.deleted') {
         loadRoomsQuietly();
-        if (state.room?.project_id && ev.payload?.project_id === state.room.project_id) {
+        if (name === 'project.deleted') {
+          if (state.room?.project_id && ev.payload?.project_id === state.room.project_id) {
+            state.currentRoomId = null;
+            loadRooms().catch(() => {});
+          }
+        } else if (state.room?.project_id && ev.payload?.project_id === state.room.project_id) {
           loadCurrentRoom().catch(() => {});
           if (ev.actor_id && ev.actor_id !== 'user') {
             toast(name === 'project.roles_updated' ? `@${ev.actor_id} 已更新并锁定项目分工` : `@${ev.actor_id} 已更新项目章程`);
