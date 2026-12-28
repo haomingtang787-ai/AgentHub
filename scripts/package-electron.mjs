@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packager } from '@electron/packager';
@@ -9,13 +10,34 @@ const root = path.win32.resolve(__dirname, '..');
 const outDir = path.win32.join(root, 'dist');
 const pkg = JSON.parse(fs.readFileSync(path.win32.join(root, 'package.json'), 'utf8'));
 const appVersion = String(pkg.version || '1.0.0').trim();
+const electronVersion = '37.10.3';
+
+// Auto-use local Electron zip cache when available so packaging succeeds 100% offline!
+function findCachedElectronZipDir(ver) {
+  const localAppData = process.env.LOCALAPPDATA || path.win32.join(process.env.USERPROFILE || os.homedir(), 'AppData', 'Local');
+  const cacheRoot = path.win32.join(localAppData, 'electron', 'Cache');
+  const targetName = `electron-v${ver}-win32-x64.zip`;
+  if (!fs.existsSync(cacheRoot)) return null;
+  if (fs.existsSync(path.win32.join(cacheRoot, targetName))) return cacheRoot;
+  try {
+    for (const ent of fs.readdirSync(cacheRoot, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue;
+      const sub = path.win32.join(cacheRoot, ent.name);
+      if (fs.existsSync(path.win32.join(sub, targetName))) return sub;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+const cachedZipDir = findCachedElectronZipDir(electronVersion);
 
 const appPaths = await packager({
   dir: root,
   name: 'AgentHub',
   platform: 'win32',
   arch: 'x64',
-  electronVersion: '37.10.3',
+  electronVersion,
+  ...(cachedZipDir ? { electronZipDir: cachedZipDir } : {}),
   out: outDir,
   overwrite: true,
   asar: false, // Keep src/mcp/mcp-stdio-server.mjs directly executable by external Claude/Codex CLIs!
