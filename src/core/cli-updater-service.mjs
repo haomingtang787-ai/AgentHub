@@ -35,8 +35,9 @@ async function fetchNpmLatestVersion(pkgName, timeoutMs = 6000) {
 
 /**
  * CliUpdaterService:
- * On-demand local Windows CLI version checker & safe updater for Claude Code, Codex CLI, and Agy.
- * Strict local-first rule: NEVER queries external registries automatically at boot — only when explicitly triggered by user!
+ * On-demand local Windows CLI version checker & safe updater for ALL 5 local agents:
+ * Claude Code, Codex CLI, Agy, GitHub Copilot CLI, and DeepSeek Harness (DSH).
+ * Strict local-first rule: NEVER queries external registries automatically at boot — only on user trigger!
  */
 export class CliUpdaterService {
   constructor({ permissionService = null, logger = null } = {}) {
@@ -47,12 +48,13 @@ export class CliUpdaterService {
 
   async checkUpdates(discoverySnapshot) {
     const agents = discoverySnapshot?.agents || {};
-    const [claudeLatest, codexLatest] = await Promise.all([
+    const [claudeLatest, codexLatest, copilotLatest] = await Promise.all([
       fetchNpmLatestVersion('@anthropic-ai/claude-code'),
       fetchNpmLatestVersion('@openai/codex'),
+      agents.copilot?.installed ? fetchNpmLatestVersion('@github/copilot') : Promise.resolve(null),
     ]);
 
-    const buildStatus = (id, npmRes, updateStrategy) => {
+    const buildStatus = (id, npmRes, updateStrategy, { canAuto = true, note = null } = {}) => {
       const a = agents[id];
       const cur = a?.detected_version || null;
       const latest = npmRes?.version || null;
@@ -64,8 +66,9 @@ export class CliUpdaterService {
         latest_version: latest,
         has_update: hasUpdate,
         resolved_from: a?.resolved_from || 'not-found',
-        can_auto_update: Boolean(a?.installed && a?.resolved_from !== 'codex-desktop-msix'),
+        can_auto_update: Boolean(a?.installed && canAuto),
         strategy: updateStrategy,
+        note,
         check_error: npmRes && !npmRes.ok ? npmRes.error : null,
       };
     };
@@ -75,11 +78,15 @@ export class CliUpdaterService {
     const codexFrom = agents.codex?.resolved_from || '';
     const codexStrategy = codexFrom === 'codex-desktop-msix' ? 'msix-store' : 'npm-global';
 
+    const copFrom = agents.copilot?.resolved_from || '';
+    const copIsVscodeShim = /vscode|copilot-shim/i.test(copFrom) || /Microsoft VS Code/i.test(agents.copilot?.resolved_command || '');
+    const copStrategy = copIsVscodeShim ? 'vscode-bundled' : 'npm-global';
+
     const report = {
       checked_at: nowIso(),
       agents: {
         claude: buildStatus('claude', claudeLatest, claudeStrategy),
-        codex: buildStatus('codex', codexLatest, codexStrategy),
+        codex: buildStatus('codex', codexLatest, codexStrategy, { canAuto: codexFrom !== 'codex-desktop-msix' }),
         agy: {
           agent_id: 'agy',
           installed: Boolean(agents.agy?.installed),
@@ -90,6 +97,21 @@ export class CliUpdaterService {
           can_auto_update: Boolean(agents.agy?.installed),
           strategy: 'native-self-update',
           note: 'Agy 通过内置 `agy update` 自行检查并更新',
+        },
+        copilot: buildStatus('copilot', copilotLatest, copStrategy, {
+          canAuto: !copIsVscodeShim,
+          note: copIsVscodeShim ? '随 VS Code Copilot 扩展自动更新（或安装 npm @github/copilot）' : null,
+        }),
+        dsh: {
+          agent_id: 'dsh',
+          installed: Boolean(agents.dsh?.installed),
+          current_version: agents.dsh?.detected_version || null,
+          latest_version: null,
+          has_update: false,
+          resolved_from: agents.dsh?.resolved_from || 'not-found',
+          can_auto_update: false,
+          strategy: 'desktop-bundled',
+          note: '随 DeepSeek Harness 桌面客户端内置更新',
         },
       },
     };
@@ -128,6 +150,16 @@ export class CliUpdaterService {
       cmd = a.resolved_command;
       args = ['update'];
       label = 'agy update';
+    } else if (agentId === 'copilot') {
+      const copIsVscodeShim = /vscode|copilot-shim/i.test(a.resolved_from || '') || /Microsoft VS Code/i.test(a.resolved_command || '');
+      if (copIsVscodeShim) {
+        throw Object.assign(new Error('当前 Copilot CLI 来自 VS Code 内置 shim，请直接通过 VS Code 扩展自动更新'), { status: 400 });
+      }
+      cmd = 'npm.cmd';
+      args = ['install', '-g', '@github/copilot@latest'];
+      label = 'npm install -g @github/copilot@latest';
+    } else if (agentId === 'dsh') {
+      throw Object.assign(new Error('DeepSeek Harness (`dsh`) 由桌面客户端内置维护，请在 DeepSeek Harness 客户端内检查更新'), { status: 400 });
     } else {
       throw Object.assign(new Error(`不支持更新目标: ${agentId}`), { status: 400 });
     }

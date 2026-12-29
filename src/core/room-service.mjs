@@ -213,8 +213,8 @@ export class RoomService {
         ) VALUES (?, ?, ?, 'collab', 5, 1, 0, ?, ?, ?)
       `).run(
         roomId,
-        '多 Agent 协作群聊 (Claude · Codex · Agy)',
-        '保留各自原生 Skill、插件与 MCP，只是把大家拉进同一个群聊里自由沟通与互相调用。',
+        '多 Agent 协作群聊',
+        '保留各自原生 Skill、插件与 MCP，把本机多个 Agent 拉进同一个群聊里自由沟通、分工与实时互调。',
         this.getDefaultWorkspace(),
         ts,
         ts
@@ -267,8 +267,8 @@ export class RoomService {
         this.db.prepare(`
           UPDATE rooms SET title = ?, description = ?, updated_at = ? WHERE room_id = ?
         `).run(
-          '多 Agent 协作群聊 (Claude · Codex · Agy)',
-          '保留各自原生 Skill、插件与 MCP，只是把大家拉进同一个群聊里自由沟通与互相调用。',
+          '多 Agent 协作群聊',
+          '保留各自原生 Skill、插件与 MCP，把本机多个 Agent 拉进同一个群聊里自由沟通、分工与实时互调。',
           ts,
           roomId
         );

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { safeJsonParse } from '../core/ids.mjs';
@@ -304,20 +305,44 @@ export class WinCliAdapter {
     }
 
     if (protocol === 'copilot-cli') {
-      // Pass concise directive in -p and full context via stdin (Copilot treats piped stdin as context)
-      const shortPrompt = String(task.goal || 'Please answer the request provided via stdin.').slice(0, 600);
-      const copilotPermArgs = permMode === 'turbo'
-        ? ['--allow-all']
-        : permMode === 'auto'
-          ? ['--allow-all-tools']
-          : [];
+      // Mount local_agent_gateway MCP additively via `--additional-mcp-config @<file>`
+      const mcpConfigFile = path.win32.join(stagingDir, 'copilot-mcp-config.json');
+      const mcpCfg = {
+        mcpServers: {
+          local_agent_gateway: {
+            type: 'local',
+            command: process.execPath,
+            args: [path.win32.join(this.config.workspace_root, 'src', 'mcp', 'mcp-stdio-server.mjs')],
+            tools: ['*'],
+            env: {
+              LAG_MCP_URL: mcpInfo.http_url,
+              LAG_TASK_ID: task.task_id,
+              LAG_AGENT_ID: agentCard.agent_id,
+              LAG_TASK_TOKEN: mcpInfo.task_token,
+              NO_PROXY: '127.0.0.1,localhost,::1',
+            },
+          },
+        },
+      };
+      fs.writeFileSync(mcpConfigFile, JSON.stringify(mcpCfg, null, 2), 'utf8');
+
+      // Concise instruction in -p while full context & user prompt flow once via stdin (zero duplication!)
+      const copilotPermArgs = permMode === 'review'
+        ? ['--mode', 'plan']
+        : permMode === 'turbo'
+          ? ['--allow-all']
+          : ['--allow-all-tools'];
       const args = [
         ...baseArgs,
         '-C', effectiveWorkDir,
         ...extraDirs.flatMap((d) => ['--add-dir', d]),
+        '--additional-mcp-config', `@${mcpConfigFile}`,
         ...copilotPermArgs,
         ...(modelOverride ? ['--model', modelOverride] : []),
-        '-p', shortPrompt,
+        ...(effortLevel && ['none', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effortLevel)
+          ? ['--reasoning-effort', effortLevel]
+          : []),
+        '-p', '请严格遵循标准输入中的群聊协作上下文与职责要求，直接给出回应。',
         '--output-format', 'json',
         '--silent',
       ];
@@ -325,6 +350,42 @@ export class WinCliAdapter {
     }
 
     if (protocol === 'dsh-cli') {
+      // Build an ephemeral Cordis patch overlay so headless DSH inherits the user's logged-in
+      // deepseek-account grant (when present), honors modelOverride, and mounts local_agent_gateway MCP!
+      const home = process.env.USERPROFILE || os.homedir();
+      const dshHome = process.env.DSH_HOME && fs.existsSync(process.env.DSH_HOME)
+        ? process.env.DSH_HOME
+        : path.win32.join(home, '.dsh');
+      const credPath = path.win32.join(dshHome, '.credentials.yaml');
+      let hasAccountGrant = false;
+      if (fs.existsSync(credPath)) {
+        try {
+          hasAccountGrant = /deepseek-account-platform\/default\s*:/.test(fs.readFileSync(credPath, 'utf8'));
+        } catch { /* ignore */ }
+      }
+      const dshProvider = hasAccountGrant && !process.env.DEEPSEEK_API_KEY ? 'deepseek-account' : 'deepseek-official';
+      const dshModel = modelOverride || 'deepseek-flash';
+      const stdioBridgePath = path.win32.join(this.config.workspace_root, 'src', 'mcp', 'mcp-stdio-server.mjs');
+      const overlayFile = path.win32.join(stagingDir, 'dsh-overlay.yml');
+      const yamlLines = [
+        '- id: agent-default-model',
+        '  name: "@deepseek-ai/dsh-agent-default-model"',
+        '  config:',
+        `    provider: ${JSON.stringify(dshProvider)}`,
+        `    model: ${JSON.stringify(dshModel)}`,
+        '- insert:',
+        '  - id: agenthub-mcp-gateway',
+        '    name: "@deepseek-ai/dsh-mcp-client"',
+        '    config:',
+        `      command: ${JSON.stringify(process.execPath)}`,
+        '      args:',
+        `      - ${JSON.stringify(stdioBridgePath)}`,
+        '      serverName: local_agent_gateway',
+        '      transport: stdio',
+        '',
+      ];
+      fs.writeFileSync(overlayFile, yamlLines.join('\n'), 'utf8');
+
       const dshPerm = permMode === 'review'
         ? 'read-only'
         : permMode === 'turbo'
@@ -333,6 +394,7 @@ export class WinCliAdapter {
       const args = [
         ...baseArgs,
         '--profile', 'headless',
+        '--patch', overlayFile,
         '--json',
         '--permission-mode', dshPerm,
         '--approval-policy', 'never',
@@ -552,22 +614,43 @@ export class WinCliAdapter {
         };
       }
 
-      // Extract assistant text from Copilot JSONL stream
+      // Extract assistant text & normalized usage from Copilot JSONL stream
       const textParts = [];
+      let rawUsage = resultLine?.usage || null;
       for (const obj of jsonLines) {
+        if (obj.type === 'session.usage_record' && obj.data?.usage) {
+          rawUsage = obj.data.usage;
+        }
         if (obj.type === 'result') continue;
-        if (typeof obj.content === 'string') textParts.push(obj.content);
-        else if (typeof obj.data?.content === 'string') textParts.push(obj.data.content);
-        else if (typeof obj.message?.content === 'string') textParts.push(obj.message.content);
-        else if (typeof obj.text === 'string') textParts.push(obj.text);
+        if (obj.type === 'assistant.message' && typeof obj.data?.content === 'string') {
+          textParts.push(obj.data.content);
+        } else if (typeof obj.content === 'string') {
+          textParts.push(obj.content);
+        } else if (typeof obj.data?.content === 'string' && obj.type !== 'user.message') {
+          textParts.push(obj.data.content);
+        } else if (typeof obj.message?.content === 'string') {
+          textParts.push(obj.message.content);
+        } else if (typeof obj.text === 'string') {
+          textParts.push(obj.text);
+        }
       }
-      const replyText = (textParts.join('\n').trim() || stdoutText.trim());
+      const usage = rawUsage
+        ? {
+            input_tokens: rawUsage.input_tokens ?? rawUsage.inputTokens ?? 0,
+            cache_read_tokens: rawUsage.cache_read_tokens ?? rawUsage.cacheReadTokens ?? 0,
+            cache_creation_tokens: rawUsage.cache_creation_tokens ?? rawUsage.cacheWriteTokens ?? 0,
+            output_tokens: rawUsage.output_tokens ?? rawUsage.outputTokens ?? 0,
+            thinking_tokens: rawUsage.reasoning_tokens ?? rawUsage.reasoningTokens ?? 0,
+            input_token_semantics: 'copilot',
+          }
+        : null;
+      const replyText = (textParts.join('\n').trim() || String(streamedText || '').trim() || stdoutText.trim());
       return {
         outcome: 'completed',
         summary: `Copilot replied (${replyText.length} chars, ${durationMs}ms)`,
         replyText,
-        usage: resultLine?.usage || null,
-        data: { reply: replyText, usage: resultLine?.usage || null },
+        usage,
+        data: { reply: replyText, usage },
         artifacts: [],
         exitCode: effectiveExit,
         durationMs,
@@ -598,10 +681,11 @@ export class WinCliAdapter {
       const rawUsage = finalLine?.usage || null;
       const usage = rawUsage
         ? {
-            input_tokens: rawUsage.input_tokens ?? rawUsage.prompt_tokens ?? 0,
-            cache_read_tokens: rawUsage.cache_read_tokens ?? rawUsage.prompt_cache_hit_tokens ?? 0,
-            output_tokens: rawUsage.output_tokens ?? rawUsage.completion_tokens ?? 0,
-            input_token_semantics: 'openai',
+            input_tokens: rawUsage.input_tokens ?? rawUsage.inputTokens ?? rawUsage.prompt_tokens ?? 0,
+            cache_read_tokens: rawUsage.cache_read_tokens ?? rawUsage.cacheReadTokens ?? rawUsage.prompt_cache_hit_tokens ?? 0,
+            cache_creation_tokens: rawUsage.cache_creation_tokens ?? rawUsage.cacheWriteTokens ?? 0,
+            output_tokens: rawUsage.output_tokens ?? rawUsage.outputTokens ?? rawUsage.completion_tokens ?? 0,
+            input_token_semantics: 'anthropic',
           }
         : null;
       return {
@@ -867,7 +951,7 @@ export class WinCliAdapter {
       let claudeHadToolUse = false;
       let claudeStreamedChars = 0;
       let claudeCurTool = null; // { name, inputJson }
-      let agyStreamedText = '';
+      let streamedReplyText = '';
       let codexHadOutput = false;
       let codexNetErrCount = 0;
       let codexFastFailMsg = null;
@@ -1031,14 +1115,34 @@ export class WinCliAdapter {
             } else if (parsed.event === 'step_update' && parsed.step_update) {
               const su = parsed.step_update;
               if (su.step_type === 'agent_response' && typeof su.text_delta === 'string' && su.text_delta.length > 0) {
-                agyStreamedText += su.text_delta;
+                streamedReplyText += su.text_delta;
                 extendDeadline(90000);
                 const speed = markFirstToken(su.text_delta, false);
                 onStream?.({ delta: su.text_delta, statusText: '正在输出...', ttftMs: speed.ttftMs, liveTokPerSec: speed.liveTokPerSec });
               } else if (su.state === 'ACTIVE' && su.step_type && su.step_type !== 'user_input') {
                 const desc = describeAgyStep(su.tool_name || su.step_type);
-                onStream?.({ statusText: desc, step: desc.replace(/正在|\.\.\./g, '') });
+                const touched = su.file_path || su.path || su.arguments?.Path || su.arguments?.file_path || null;
+                onStream?.({ statusText: desc, step: desc.replace(/正在|\.\.\./g, ''), touchedFile: touched });
               }
+            }
+          } else if (invocation.protocol === 'copilot-cli') {
+            if (parsed.type === 'session.start' || parsed.type === 'session.resume') {
+              onStream?.({ statusText: '已连接 GitHub Copilot，准备思考...' });
+            } else if (parsed.type === 'assistant.message_delta' && typeof parsed.data?.deltaContent === 'string' && parsed.data.deltaContent.length > 0) {
+              streamedReplyText += parsed.data.deltaContent;
+              extendDeadline(90000);
+              const speed = markFirstToken(parsed.data.deltaContent, false);
+              onStream?.({ delta: parsed.data.deltaContent, statusText: '正在输出...', ttftMs: speed.ttftMs, liveTokPerSec: speed.liveTokPerSec });
+            } else if (parsed.type === 'assistant.message' && typeof parsed.data?.content === 'string' && parsed.data.content.length > 0) {
+              streamedReplyText = parsed.data.content;
+              extendDeadline(90000);
+              const speed = markFirstToken(parsed.data.content, true);
+              onStream?.({ fullText: parsed.data.content, statusText: '正在输出...', ttftMs: speed.ttftMs, liveTokPerSec: speed.liveTokPerSec });
+            } else if (parsed.type === 'tool.execution_start' || parsed.type === 'tool.call') {
+              const tn = parsed.data?.toolName || parsed.toolName || parsed.name || '工具';
+              const fp = parsed.data?.arguments?.path || parsed.data?.arguments?.file_path || null;
+              extendDeadline(120000);
+              onStream?.({ statusText: `正在调用 ${tn}...`, step: `⚙ ${tn}${fp ? ` ${shortPath(fp)}` : ''}`, touchedFile: fp });
             }
           } else if (invocation.protocol === 'dsh-cli') {
             if (parsed.type === 'session') {
@@ -1050,18 +1154,20 @@ export class WinCliAdapter {
                 onStream?.({ statusText: `异常：${String(parsed.reason.error.message).slice(0, 72)}` });
               }
             } else if (typeof parsed.delta === 'string' && parsed.delta.length > 0) {
-              agyStreamedText += parsed.delta;
+              streamedReplyText += parsed.delta;
               extendDeadline(90000);
               const speed = markFirstToken(parsed.delta, false);
               onStream?.({ delta: parsed.delta, statusText: '正在输出...', ttftMs: speed.ttftMs, liveTokPerSec: speed.liveTokPerSec });
             } else if (typeof parsed.text_delta === 'string' && parsed.text_delta.length > 0) {
-              agyStreamedText += parsed.text_delta;
+              streamedReplyText += parsed.text_delta;
               extendDeadline(90000);
               const speed = markFirstToken(parsed.text_delta, false);
               onStream?.({ delta: parsed.text_delta, statusText: '正在输出...', ttftMs: speed.ttftMs, liveTokPerSec: speed.liveTokPerSec });
             } else if (parsed.type === 'tool_start' || parsed.type === 'tool_call') {
               const tn = parsed.toolName || parsed.name || '工具';
-              onStream?.({ statusText: `正在调用 ${tn}...`, step: `⚙ ${tn}` });
+              const fp = parsed.args?.path || parsed.input?.path || parsed.input?.file_path || null;
+              extendDeadline(120000);
+              onStream?.({ statusText: `正在调用 ${tn}...`, step: `⚙ ${tn}${fp ? ` ${shortPath(fp)}` : ''}`, touchedFile: fp });
             }
           } else if (invocation.protocol === 'codex-cli') {
             if (parsed.type === 'thread.started') {
@@ -1192,7 +1298,7 @@ export class WinCliAdapter {
           durationMs,
           agentCard,
           skill,
-          streamedText: agyStreamedText,
+          streamedText: streamedReplyText,
           permMode: task.input_payload?.permission_mode || 'auto',
         });
         if (firstTokenMs !== null) parsedOut.ttftMs = firstTokenMs;

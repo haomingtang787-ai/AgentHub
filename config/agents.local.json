@@ -37,7 +37,7 @@
         {
           "skill_id": "chat.collaborate",
           "name": "Native Claude Group Chat & Cross-Agent Delegation",
-          "description": "Runs Claude Code with all native skills, plugins, and MCP servers intact, plus gateway_ask_agent to collaborate with @codex and @agy.",
+          "description": "Runs Claude Code with all native skills, plugins, and MCP servers intact, plus gateway_ask_agent to collaborate with @codex, @agy, @copilot, and @dsh.",
           "input_schema": {
             "type": "object",
             "properties": {
@@ -88,7 +88,7 @@
         "preserve_native_extensions": true,
         "priority_rank": 1,
         "aliases": ["claude", "cc", "主控"],
-        "group_role_hint": "主控优先 #1 · 自动检索本机原生 Skill/插件/MCP，可实时互调 @codex / @agy",
+        "group_role_hint": "主控优先 #1 · 自动检索本机原生 Skill/插件/MCP，可实时互调其他群成员",
         "default_chat_skill": "chat.collaborate"
       }
     },
@@ -320,7 +320,7 @@
           },
           "output_schema": { "type": "object" },
           "idempotent": true,
-          "supports_streaming": false,
+          "supports_streaming": true,
           "supports_input_required": false,
           "estimated_duration_sec": 30,
           "danger_level": "L1_WORKSPACE_WRITE",

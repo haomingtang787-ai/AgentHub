@@ -255,16 +255,34 @@ export async function discoverNativeExtensionsAsync({ workspaceDir = null, disco
     ...wsAgentSkills,
     ...sharedAgentSkills,
   ]);
+  const copilotPlugins = listSubdirs(path.win32.join(home, '.copilot', 'installed-plugins'));
   const copilotMcps = [...new Set([
     ...readJsonKeys(path.win32.join(home, '.copilot', 'mcp-config.json'), ['mcpServers']),
+    ...(workspaceDir ? readJsonKeys(path.win32.join(workspaceDir, '.vscode', 'mcp.json'), ['servers', 'mcpServers']) : []),
   ])];
 
+  const dshHome = process.env.DSH_HOME && fs.existsSync(process.env.DSH_HOME)
+    ? process.env.DSH_HOME
+    : path.win32.join(home, '.dsh');
   const dshSkills = dedupeBySlug([
-    ...scanSkillsDir(path.win32.join(home, '.dsh', 'skills'), '~/.dsh/skills'),
+    ...scanSkillsDir(path.win32.join(dshHome, 'skills'), '~/.dsh/skills'),
+    ...(workspaceDir ? scanSkillsDir(path.win32.join(workspaceDir, '.dsh', 'skills'), '<ws>/.dsh/skills') : []),
     ...wsAgentSkills,
     ...sharedAgentSkills,
   ]);
-  const dshProfiles = listSubdirs(path.win32.join(home, '.dsh', 'profiles'));
+  const dshProfiles = listSubdirs(path.win32.join(dshHome, 'profiles'));
+  const dshMcpSet = new Set();
+  for (const prof of dshProfiles) {
+    const patchPath = path.win32.join(dshHome, 'profiles', prof, 'cordis.patch.yml');
+    if (!fs.existsSync(patchPath)) continue;
+    try {
+      const txt = fs.readFileSync(patchPath, 'utf8');
+      for (const m of txt.matchAll(/serverName\s*:\s*['"]?([A-Za-z0-9_.-]+)['"]?/g)) {
+        if (m[1]) dshMcpSet.add(m[1]);
+      }
+    } catch { /* ignore */ }
+  }
+  const dshMcps = [...dshMcpSet];
 
   return {
     claude: {
@@ -287,15 +305,15 @@ export async function discoverNativeExtensionsAsync({ workspaceDir = null, disco
     },
     copilot: {
       skills: copilotSkills,
-      plugins: [],
+      plugins: copilotPlugins,
       mcp_servers: copilotMcps,
-      mode: '可选接入 (原生 copilot.exe · 支持 -C / --add-dir，默认静音按需启用)',
+      mode: '原生融合 (--additional-mcp-config 增量挂载群聊 MCP · 支持 -C / --add-dir / 模型与思考强度，默认静音按需启用)',
     },
     dsh: {
       skills: dshSkills,
-      plugins: dshProfiles,
-      mcp_servers: [],
-      mode: '可选接入 (原生 DeepSeek Harness `dsh headless --json` · 保留 ~/.dsh/skills 与配置，默认静音按需启用)',
+      plugins: dshProfiles.map((p) => `profile:${p}`),
+      mcp_servers: dshMcps,
+      mode: '原生融合 (`dsh --profile headless --patch` 增量挂载群聊 MCP 与模型/账号路由，保留 ~/.dsh/skills，默认静音按需启用)',
     },
   };
 }

@@ -16,6 +16,13 @@ const ROLE_PRESETS = {
     { agent_id: 'claude', priority_rank: 2, role_title: '架构师', ownership_paths: 'contracts, src/core', responsibilities: '底层架构设计与接口契约定义' },
     { agent_id: 'agy', priority_rank: 3, role_title: '测试与体验审查', ownership_paths: 'docs, tests', responsibilities: '端到端体验验证、文档整理与发布前审查' },
   ],
+  'full-5': [
+    { agent_id: 'claude', priority_rank: 1, role_title: '总架构师 / 主控', enabled: true, ownership_paths: 'src/core, contracts', responsibilities: '系统架构设计、契约定义与最终验收' },
+    { agent_id: 'codex', priority_rank: 2, role_title: '核心后端主程', enabled: true, ownership_paths: 'src/server, src/adapters', responsibilities: '核心后端逻辑、数据库与边界修复' },
+    { agent_id: 'agy', priority_rank: 3, role_title: '产品与验收审查', enabled: true, ownership_paths: 'docs', responsibilities: '需求拆解、体验审查与里程碑闭环验证' },
+    { agent_id: 'copilot', priority_rank: 4, role_title: '前端与工具链开发', enabled: true, ownership_paths: 'src/ui, desktop', responsibilities: '前端界面交互、样式细节与工程脚本' },
+    { agent_id: 'dsh', priority_rank: 5, role_title: '算法与测试审计', enabled: true, ownership_paths: 'tests, scripts', responsibilities: '自动化测试、性能压测与安全审计' },
+  ],
   blank: [],
 };
 

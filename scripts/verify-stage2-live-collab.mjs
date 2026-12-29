@@ -53,14 +53,17 @@ async function run() {
   try {
     const agentsRes = await httpJson('GET', '/api/agents?enabled=true');
     const agentIds = agentsRes.json.agents.map((a) => a.agent_id).sort();
-    assert.deepEqual(agentIds, ['agy', 'claude', 'codex'], 'Active roster must strictly be [agy, claude, codex]');
+    for (const coreId of ['agy', 'claude', 'codex']) {
+      assert.ok(agentIds.includes(coreId), `Core agent ${coreId} must be discovered and enabled`);
+    }
 
     const roomsRes = await httpJson('GET', '/api/rooms');
     const room = roomsRes.json.rooms[0];
+    const enabledInRoom = room.participants.filter((p) => p.enabled).map((p) => `${p.priority_rank}:${p.agent_id}`);
     assert.deepEqual(
-      room.participants.map((p) => `${p.priority_rank}:${p.agent_id}`),
+      enabledInRoom.slice(0, 3),
       ['1:claude', '2:codex', '3:agy'],
-      'Room priority must strictly be 1:claude > 2:codex > 3:agy'
+      'Default enabled room priority must start with 1:claude > 2:codex > 3:agy'
     );
 
     const extRes = await httpJson('GET', '/api/extensions');

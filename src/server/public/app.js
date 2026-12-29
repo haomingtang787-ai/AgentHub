@@ -971,7 +971,7 @@ async function loadCurrentRoom({ forceRender = false, prependBefore = null } = {
 /* ---------------- Runtime Controls (Permissions + Human-Readable Model Pill) ---------------- */
 const PERM_LABELS = { review: '请求审查', auto: '自动', turbo: '极速' };
 const EFFORT_SHORT = { '': '', none: '关', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最大' };
-const AGENT_DISPLAY = { claude: 'Claude', codex: 'Codex', agy: 'Agy' };
+const AGENT_DISPLAY = { claude: 'Claude', codex: 'Codex', agy: 'Agy', copilot: 'Copilot', dsh: 'DSH' };
 
 function formatModelLabel(agentId, modelOverride, effortLevel) {
   const who = AGENT_DISPLAY[agentId] || agentId;
@@ -1078,14 +1078,16 @@ function renderModelPopover() {
             ${modelOptions.map((m) => `<option value="${esc(m.id)}" ${m.id === curModel ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}
           </select>
         `;
-        effortRowHtml = `
+        effortRowHtml = Array.isArray(cat.efforts) && cat.efforts.length > 0
+          ? `
           <div class="model-select-row">
             <span class="muted" style="width:36px;flex-shrink:0;">思考</span>
             <div class="effort-seg">
               ${cat.efforts.map((ef) => `<button type="button" class="effort-btn ${ef.id === curEffort ? 'active' : ''}" data-rt-agent="${esc(p.agent_id)}" data-rt-effort="${esc(ef.id)}">${esc(ef.label)}</button>`).join('')}
             </div>
           </div>
-        `;
+        `
+          : '';
       }
 
       const prov = state.discovery?.providers?.[p.agent_id];
@@ -1099,13 +1101,15 @@ function renderModelPopover() {
         ? `¥${prov.pricing.effective_input_per_m_cny ?? prov.pricing.input_per_m_cny}/¥${prov.pricing.effective_output_per_m_cny ?? prov.pricing.output_per_m_cny} /M`
         : defHint;
 
+      const mutedTag = p.enabled ? '' : '<span class="flat-tag" style="font-size:10px;padding:1px 5px;opacity:.75;">已静音</span>';
+
       return `
-        <div class="model-agent-box">
+        <div class="model-agent-box" style="${p.enabled ? '' : 'opacity:0.65;'}">
           <div class="model-agent-head">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <div class="mini-avatar av-${mk}">${avatarGlyph(mk)}</div>
               <strong style="font-size:12.5px;">@${esc(p.agent_id)}</strong>
-              ${provBadge}${tierBadge}
+              ${mutedTag}${provBadge}${tierBadge}
             </div>
             <span class="muted" style="font-size:10.5px;">${esc(unitHint)}</span>
           </div>
@@ -1233,7 +1237,8 @@ function roleTagHtml(mk, kind, agentId = null) {
   if (kind === 'synthesis') return '<span class="role-tag synth">汇总</span>';
   const p = agentId && state.room?.participants?.find((x) => x.agent_id === agentId);
   if (p) return `<span class="role-tag">${esc(shortRoleBadge(p.role_hint, p.priority_rank))}</span>`;
-  return mk === 'claude' ? '<span class="role-tag">#1</span>' : mk === 'codex' ? '<span class="role-tag">#2</span>' : mk === 'agy' ? '<span class="role-tag">#3</span>' : '';
+  const rankMap = { claude: '#1', codex: '#2', agy: '#3', copilot: '#4', dsh: '#5' };
+  return rankMap[mk] ? `<span class="role-tag">${rankMap[mk]}</span>` : '';
 }
 
 /* ---------------- Persistent Collapsible Execution Trace + Inline Approvals + Parallel Compare View ---------------- */
@@ -1752,7 +1757,8 @@ function renderSplit3Messages(el, timeline, container) {
     `;
   }).join('');
 
-  el.innerHTML = `<div class="split3-grid ${agents.length >= 4 ? 'cols-4' : ''}">${colsHtml}</div>`;
+  const gridColsCls = agents.length >= 5 ? 'cols-5' : (agents.length === 4 ? 'cols-4' : '');
+  el.innerHTML = `<div class="split3-grid ${gridColsCls}">${colsHtml}</div>`;
   el.querySelectorAll('.split3-col-body').forEach((colBody) => {
     colBody.scrollTop = colBody.scrollHeight;
   });
@@ -2243,9 +2249,14 @@ function handleComposerInlineAc() {
     return;
   }
 
-  // trigger === '@' -> Agents + Workspace Files!
+  // trigger === '@' -> Agents (by id, alias, or role) + Workspace Folders/Files!
   const agentItems = (state.room?.participants || [])
-    .filter((p) => p.enabled && (!q || p.agent_id.includes(q) || (p.role_hint || '').toLowerCase().includes(q)))
+    .filter((p) => {
+      if (!p.enabled) return false;
+      if (!q) return true;
+      const aliasHit = Array.isArray(p.aliases) && p.aliases.some((al) => String(al || '').toLowerCase().includes(q));
+      return p.agent_id.toLowerCase().includes(q) || (p.role_hint || '').toLowerCase().includes(q) || aliasHit;
+    })
     .map((p) => ({ kind: 'agent', label: `@${p.agent_id}`, sub: shortRoleBadge(p.role_hint, p.priority_rank), insert: `@${p.agent_id} ` }));
   if (!q || 'all'.includes(q)) {
     agentItems.push({ kind: 'agent', label: '@all', sub: '全员并行对比方案', insert: '@all ' });
@@ -2878,9 +2889,10 @@ function openNewSkillModal() {
   $('new-skill-name').value = '';
   $('new-skill-desc').value = '';
   $('new-skill-body').value = '';
-  $('new-skill-tgt-claude').checked = true;
-  $('new-skill-tgt-codex').checked = true;
-  $('new-skill-tgt-agy').checked = true;
+  for (const id of ['claude', 'codex', 'agy', 'copilot', 'dsh']) {
+    const el = $(`new-skill-tgt-${id}`);
+    if (el) el.checked = true;
+  }
   $('new-skill-modal').classList.remove('hidden');
   $('new-skill-slug').focus();
 }
@@ -2893,11 +2905,14 @@ function renderUnifiedSkillHub() {
     box.innerHTML = '';
     return;
   }
+  const skillAgents = Array.isArray(data.agents) && data.agents.length > 0
+    ? data.agents
+    : ['claude', 'codex', 'agy', 'copilot', 'dsh'];
   const skills = data.skills || [];
   const rowsHtml = skills.map((s) => {
-    const allSynced = s.installed.claude && s.installed.codex && s.installed.agy;
+    const allSynced = skillAgents.every((a) => Boolean(s.installed?.[a]));
     const renderCell = (aid) => {
-      const on = Boolean(s.installed[aid]);
+      const on = Boolean(s.installed?.[aid]);
       return `
         <td>
           <button type="button" class="skill-toggle-btn ${on ? 'on' : ''}"
@@ -2918,17 +2933,15 @@ function renderUnifiedSkillHub() {
           </div>
           <div class="muted" style="font-size:11px;margin-top:2px;">${esc(s.description || s.name || '')}</div>
         </td>
-        ${renderCell('claude')}
-        ${renderCell('codex')}
-        ${renderCell('agy')}
+        ${skillAgents.map((aid) => renderCell(aid)).join('')}
         <td style="white-space:nowrap;">
           ${allSynced
-            ? '<span class="muted">已全员对齐</span>'
-            : `<button type="button" class="btn-secondary" style="height:24px;padding:0 9px;font-size:11px;" data-sync-all-skill="${esc(s.slug)}">一键同步全员</button>`}
+            ? '<span class="muted">已 5 端对齐</span>'
+            : `<button type="button" class="btn-secondary" style="height:24px;padding:0 9px;font-size:11px;" data-sync-all-skill="${esc(s.slug)}">一键同步 5 端</button>`}
         </td>
       </tr>
     `;
-  }).join('') || '<tr><td colspan="5" class="muted" style="text-align:center;padding:14px;">尚未发现本机 Skill，点击右上角即可新建并同步到三端</td></tr>';
+  }).join('') || `<tr><td colspan="${skillAgents.length + 2}" class="muted" style="text-align:center;padding:14px;">尚未发现本机 Skill，点击右上角即可新建并同步到 5 大 CLI</td></tr>`;
 
   box.innerHTML = `
     <div class="skill-matrix-wrap">
@@ -2938,7 +2951,7 @@ function renderUnifiedSkillHub() {
             <span>统一 Skill 管理与跨 Agent 同步</span>
             <span class="pill">${skills.length} 项跨端 Skill</span>
           </div>
-          <div class="muted" style="margin-top:2px;">直接管理本机 ~/.claude/skills · ~/.codex/skills · ~/.gemini/config/skills，一键跨 Agent 对齐</div>
+          <div class="muted" style="margin-top:2px;">直接管理本机 ~/.claude/skills · ~/.codex/skills · ~/.gemini/config/skills · ~/.copilot/skills · ~/.dsh/skills，一键 5 端对齐</div>
         </div>
         <button type="button" class="btn-primary-flat" style="height:28px;" data-open-new-skill="true">+ 新建跨 Agent Skill</button>
       </div>
@@ -2946,10 +2959,8 @@ function renderUnifiedSkillHub() {
         <thead>
           <tr>
             <th>Skill 标识与说明</th>
-            <th style="width:92px;">@claude</th>
-            <th style="width:92px;">@codex</th>
-            <th style="width:92px;">@agy</th>
-            <th style="width:118px;">跨端同步</th>
+            ${skillAgents.map((aid) => `<th style="width:82px;">@${esc(aid)}</th>`).join('')}
+            <th style="width:112px;">跨端同步</th>
           </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
@@ -2960,9 +2971,10 @@ function renderUnifiedSkillHub() {
 
 function openCustomPricingModal() {
   const ov = state.discovery?.pricing?.overrides || { agent_multipliers: {}, custom_models: {} };
-  $('cp-mult-claude').value = ov.agent_multipliers?.claude ?? 1;
-  $('cp-mult-codex').value = ov.agent_multipliers?.codex ?? 1;
-  $('cp-mult-agy').value = ov.agent_multipliers?.agy ?? 1;
+  for (const id of ['claude', 'codex', 'agy', 'copilot', 'dsh']) {
+    const el = $(`cp-mult-${id}`);
+    if (el) el.value = ov.agent_multipliers?.[id] ?? 1;
+  }
   $('cp-model-id').value = '';
   renderCustomPricingList();
   $('custom-pricing-modal').classList.remove('hidden');
@@ -2974,7 +2986,8 @@ function renderCustomPricingList() {
   const custom = state.discovery?.pricing?.overrides?.custom_models || {};
   const entries = Object.entries(custom);
   if (entries.length === 0) {
-    listEl.innerHTML = '<div class="muted" style="padding:8px 2px;">暂无自定义覆盖（当前已内置 52 项主流模型单价，有特殊模型或私渠再按需添加）</div>';
+    const cnt = state.discovery?.pricing?.builtin_models_count || 62;
+    listEl.innerHTML = `<div class="muted" style="padding:8px 2px;">暂无自定义覆盖（当前已内置 ${cnt} 项主流模型单价，有特殊模型或私渠再按需添加）</div>`;
     return;
   }
   listEl.innerHTML = entries.map(([mid, v]) => `
@@ -4977,7 +4990,7 @@ document.addEventListener('click', async (e) => {
     try {
       const res = await api('/api/skills/sync', {
         method: 'POST',
-        body: JSON.stringify({ slug, targets: ['claude', 'codex', 'agy'] }),
+        body: JSON.stringify({ slug, targets: ['claude', 'codex', 'agy', 'copilot', 'dsh'] }),
       });
       state.unifiedSkills = res.listing;
       if (res.discovery) { state.discovery = res.discovery; state.extensions = res.discovery.extensions || {}; }
@@ -5510,7 +5523,6 @@ $('cmd-palette-input').addEventListener('keydown', (e) => {
 });
 $('cmd-palette-modal').addEventListener('click', (e) => { if (e.target === $('cmd-palette-modal')) closeCommandPalette(); });
 
-$('btn-open-ecology')?.addEventListener('click', () => switchView('ecology'));
 $('status-discovery-btn').addEventListener('click', () => switchView('ecology'));
 $('status-balance-btn').addEventListener('click', () => switchView('spend'));
 $('status-spend-btn').addEventListener('click', () => switchView('spend'));
@@ -5527,10 +5539,7 @@ $('new-skill-close').addEventListener('click', () => $('new-skill-modal').classL
 $('new-skill-cancel').addEventListener('click', () => $('new-skill-modal').classList.add('hidden'));
 $('new-skill-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const targets = [];
-  if ($('new-skill-tgt-claude').checked) targets.push('claude');
-  if ($('new-skill-tgt-codex').checked) targets.push('codex');
-  if ($('new-skill-tgt-agy').checked) targets.push('agy');
+  const targets = ['claude', 'codex', 'agy', 'copilot', 'dsh'].filter((id) => $(`new-skill-tgt-${id}`)?.checked);
   if (targets.length === 0) { toast('请至少选择一个目标 Agent', 'err'); return; }
   try {
     const res = await api('/api/skills/create', {
@@ -5651,9 +5660,11 @@ $('custom-pricing-save-mult').addEventListener('click', async () => {
       method: 'PUT',
       body: JSON.stringify({
         agent_multipliers: {
-          claude: Number($('cp-mult-claude').value) || 1,
-          codex: Number($('cp-mult-codex').value) || 1,
-          agy: Number($('cp-mult-agy').value) || 1,
+          claude: Number($('cp-mult-claude')?.value) || 1,
+          codex: Number($('cp-mult-codex')?.value) || 1,
+          agy: Number($('cp-mult-agy')?.value) || 1,
+          copilot: Number($('cp-mult-copilot')?.value) || 1,
+          dsh: Number($('cp-mult-dsh')?.value) || 1,
         },
       }),
     });
@@ -5893,7 +5904,6 @@ $('confirm-ok').addEventListener('click', async () => {
 
 // Roles Modal
 $('btn-assign-roles').addEventListener('click', openRolesModal);
-$('btn-sidebar-roles')?.addEventListener('click', openRolesModal);
 $('roles-close').addEventListener('click', () => $('roles-modal').classList.add('hidden'));
 $('roles-cancel').addEventListener('click', () => $('roles-modal').classList.add('hidden'));
 document.querySelectorAll('[data-role-preset]').forEach((b) => {
@@ -5913,6 +5923,13 @@ document.querySelectorAll('[data-role-preset]').forEach((b) => {
         { agent_id: 'codex', role_hint: '主程' },
         { agent_id: 'claude', role_hint: '架构师' },
         { agent_id: 'agy', role_hint: '测试与体验' },
+      ],
+      'full-5': [
+        { agent_id: 'claude', role_hint: '总架构师' },
+        { agent_id: 'codex', role_hint: '核心后端主程' },
+        { agent_id: 'agy', role_hint: '产品与验收' },
+        { agent_id: 'copilot', role_hint: '前端与工具链' },
+        { agent_id: 'dsh', role_hint: '算法与测试审计' },
       ],
     };
     const chosen = configs[b.dataset.rolePreset];
@@ -6091,10 +6108,11 @@ $('btn-auto-fill-charter')?.addEventListener('click', async () => {
   if (!state.currentRoomId) return;
   if (isRoomGenerating()) { toast('当前有成员正在回复中，请稍候'); return; }
   try {
+    const activeIds = (state.room?.participants || []).filter((p) => p.enabled).map((p) => `@${p.agent_id}`).join(' / ') || '@claude / @codex / @agy';
     const res = await api(`/api/rooms/${state.currentRoomId}/synthesize`, {
       method: 'POST',
       body: JSON.stringify({
-        note: '请根据以上对话共识，立即调用工具将本项目的核心目标(goal)、技术栈(stack)、工程边界与规范(rules)、当前阶段(stage)，以及 @claude / @codex / @agy 三位成员的明确岗位、负责目录与职责边界完整写入项目章程。',
+        note: `请根据以上对话共识，立即调用工具将本项目的核心目标(goal)、技术栈(stack)、工程边界与规范(rules)、当前阶段(stage)，以及全部已启用成员（${activeIds}）的明确岗位、负责目录与职责边界完整写入项目章程。`,
       }),
     });
     if (res.user_message) {
@@ -6321,25 +6339,21 @@ document.addEventListener('keydown', (e) => {
       !$('model-popover').classList.contains('hidden') ||
       state.ac.open;
     if (anyPop) { closeAllComposerPopovers(); return; }
-    const anyModal = !$('artifact-modal').classList.contains('hidden')
-      || !$('new-room-modal').classList.contains('hidden')
-      || !$('settings-modal').classList.contains('hidden')
-      || !$('roles-modal').classList.contains('hidden')
-      || !$('new-skill-modal').classList.contains('hidden')
-      || !$('session-preview-modal').classList.contains('hidden')
-      || !$('custom-pricing-modal').classList.contains('hidden')
-      || !$('new-project-modal').classList.contains('hidden')
-      || !$('project-charter-modal').classList.contains('hidden');
+    const modalIds = [
+      'artifact-modal',
+      'new-room-modal',
+      'settings-modal',
+      'roles-modal',
+      'new-skill-modal',
+      'session-preview-modal',
+      'custom-pricing-modal',
+      'custom-balance-modal',
+      'new-project-modal',
+      'project-charter-modal',
+    ];
+    const anyModal = modalIds.some((id) => $(id) && !$(id).classList.contains('hidden'));
     if (anyModal) {
-      $('artifact-modal').classList.add('hidden');
-      $('new-room-modal').classList.add('hidden');
-      $('settings-modal').classList.add('hidden');
-      $('roles-modal').classList.add('hidden');
-      $('new-skill-modal').classList.add('hidden');
-      $('session-preview-modal').classList.add('hidden');
-      $('custom-pricing-modal').classList.add('hidden');
-      $('new-project-modal').classList.add('hidden');
-      $('project-charter-modal').classList.add('hidden');
+      for (const id of modalIds) $(id)?.classList.add('hidden');
     } else if (isRoomGenerating()) {
       e.preventDefault();
       truncateCurrentRoom();

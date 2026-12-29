@@ -58,12 +58,12 @@ export const MCP_TOOL_DEFINITIONS = [
   },
   {
     name: 'gateway_ask_agent',
-    description: 'Call another local agent directly (e.g. "codex", "agy", or "claude") with a focused subtask/question and receive their verified reply. All calls are audited, depth-limited, and streamed to the group chat.',
+    description: 'Call another local agent directly (e.g. "claude", "codex", "agy", "copilot", or "dsh") with a focused subtask/question and receive their verified reply. All calls are audited, depth-limited, and streamed to the group chat.',
     inputSchema: {
       type: 'object',
       required: ['target_agent_id', 'prompt'],
       properties: {
-        target_agent_id: { type: 'string', description: 'Target agent id or alias (e.g. codex, agy, claude)' },
+        target_agent_id: { type: 'string', description: 'Target agent id or alias (e.g. claude, codex, agy, copilot, dsh)' },
         prompt: { type: 'string', description: 'Focused question, code review request, or subtask for the target agent' },
         reason: { type: 'string', description: 'Brief reason for delegating to this agent' },
       },
@@ -71,7 +71,7 @@ export const MCP_TOOL_DEFINITIONS = [
   },
   {
     name: 'gateway_ask_agents',
-    description: 'Call 2 or more local agents IN PARALLEL (e.g. codex and agy at the same time) for discussion, division of labor, or parallel review. Strongly preferred over serial gateway_ask_agent calls when consulting multiple teammates.',
+    description: 'Call 2 or more local agents IN PARALLEL (e.g. codex, agy, copilot, dsh at the same time) for discussion, division of labor, or parallel review. Strongly preferred over serial gateway_ask_agent calls when consulting multiple teammates.',
     inputSchema: {
       type: 'object',
       required: ['calls'],
@@ -79,7 +79,7 @@ export const MCP_TOOL_DEFINITIONS = [
         calls: {
           type: 'array',
           minItems: 1,
-          maxItems: 4,
+          maxItems: 5,
           items: {
             type: 'object',
             required: ['target_agent_id', 'prompt'],
@@ -103,12 +103,12 @@ export const MCP_TOOL_DEFINITIONS = [
         roles: {
           type: 'array',
           minItems: 1,
-          maxItems: 6,
+          maxItems: 8,
           items: {
             type: 'object',
             required: ['agent_id', 'role_title'],
             properties: {
-              agent_id: { type: 'string', description: 'Agent id (claude, codex, agy)' },
+              agent_id: { type: 'string', description: 'Agent id (claude, codex, agy, copilot, dsh)' },
               role_title: { type: 'string', description: 'Short role title (e.g. 架构师, 主力程序员, 产品经理)' },
               priority_rank: { type: 'integer', minimum: 1, maximum: 10 },
               ownership_paths: { type: 'string', description: 'Comma-separated owned folders/files (e.g. src/core, src/server)' },
@@ -154,7 +154,7 @@ export const MCP_TOOL_DEFINITIONS = [
               seq_no: { type: 'integer', minimum: 1 },
               phase: { type: 'string', description: 'Milestone phase tag, e.g. M1 基础角色, M2 掩体射击' },
               title: { type: 'string', description: 'Concrete deliverable task title' },
-              owner_agent_id: { type: 'string', description: 'Owner agent id (claude, codex, agy)' },
+              owner_agent_id: { type: 'string', description: 'Owner agent id (claude, codex, agy, copilot, dsh)' },
               acceptance_criteria: { type: 'string', description: 'Concrete verifiable acceptance criteria' },
               status: { type: 'string', enum: ['todo', 'in_progress', 'in_review', 'done', 'blocked'] },
               evidence: { type: 'string', description: 'Verification proof, test output, or files produced' },
@@ -246,78 +246,7 @@ export class McpToolHub {
   }
 
   listToolsForSession(session) {
-    if (!session) return [  {
-    name: 'gateway_set_team_roles',
-    description: 'Commit agreed team roles, lead priority rank, and directory/file ownership boundaries into the current Project (persists across all threads in this project so teammates never forget their division of labor or overwrite each other).',
-    inputSchema: {
-      type: 'object',
-      required: ['roles'],
-      properties: {
-        roles: {
-          type: 'array',
-          minItems: 1,
-          maxItems: 6,
-          items: {
-            type: 'object',
-            required: ['agent_id', 'role_title'],
-            properties: {
-              agent_id: { type: 'string', description: 'Agent id (claude, codex, agy)' },
-              role_title: { type: 'string', description: 'Short role title (e.g. 架构师, 主力程序员, 产品经理)' },
-              priority_rank: { type: 'integer', minimum: 1, maximum: 10 },
-              ownership_paths: { type: 'string', description: 'Comma-separated owned folders/files (e.g. src/core, src/server)' },
-              responsibilities: { type: 'string', description: 'Concise scope of responsibilities' },
-              enabled: { type: 'boolean' },
-            },
-          },
-        },
-        summary: { type: 'string', description: 'One-sentence summary of the team division decision' },
-      },
-    },
-  },
-  {
-    name: 'gateway_update_project_charter',
-    description: 'Update the persistent Project Charter (goal, tech stack, engineering rules, current milestone stage, or append a key architectural/handoff decision) so all future conversations in this Project inherit it automatically.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        goal: { type: 'string', description: 'Project goal and scope' },
-        stack: { type: 'string', description: 'Agreed tech stack' },
-        rules: { type: 'string', description: 'Engineering conventions & file boundary rules' },
-        stage: { type: 'string', description: 'Current project phase (e.g. 立项规划, 架构设计, 并行开发, 联调验收)' },
-        append_decision: { type: 'string', description: 'Append a concise milestone/handoff decision without overwriting history' },
-      },
-    },
-  },
-  {
-    name: 'gateway_manage_milestones',
-    description: 'Create, update, or list the persistent Project Milestones / Verifiable Task Checklist so all agents stay strictly aligned across threads and handoffs.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        action: { type: 'string', enum: ['plan', 'update', 'list'], description: 'plan=add/upsert checklist items, update=update status/evidence, list=read current board' },
-        replace: { type: 'boolean', description: 'When action=plan, set true only to replace the entire checklist cleanly (default false merges safely)' },
-        summary: { type: 'string', description: 'One-sentence summary of milestone plan or progress update' },
-        items: {
-          type: 'array',
-          maxItems: 30,
-          items: {
-            type: 'object',
-            properties: {
-              milestone_id: { type: 'string', description: 'Existing milestone_id when updating' },
-              seq_no: { type: 'integer', minimum: 1 },
-              phase: { type: 'string', description: 'Milestone phase tag, e.g. M1 基础角色, M2 掩体射击' },
-              title: { type: 'string', description: 'Concrete deliverable task title' },
-              owner_agent_id: { type: 'string', description: 'Owner agent id (claude, codex, agy)' },
-              acceptance_criteria: { type: 'string', description: 'Concrete verifiable acceptance criteria' },
-              status: { type: 'string', enum: ['todo', 'in_progress', 'in_review', 'done', 'blocked'] },
-              evidence: { type: 'string', description: 'Verification proof, test output, or files produced' },
-            },
-          },
-        },
-      },
-    },
-  },
-];
+    if (!session) return [];
     return MCP_TOOL_DEFINITIONS.filter((t) => session.allowedTools.has(t.name));
   }
 
@@ -473,78 +402,7 @@ export class McpToolHub {
       if (!this.askAgentHandler) {
         throw new Error('Cross-agent ask_agent handler is not registered');
       }
-      const calls = Array.isArray(args.calls) ? args.calls.slice(0, 4) : [  {
-    name: 'gateway_set_team_roles',
-    description: 'Commit agreed team roles, lead priority rank, and directory/file ownership boundaries into the current Project (persists across all threads in this project so teammates never forget their division of labor or overwrite each other).',
-    inputSchema: {
-      type: 'object',
-      required: ['roles'],
-      properties: {
-        roles: {
-          type: 'array',
-          minItems: 1,
-          maxItems: 6,
-          items: {
-            type: 'object',
-            required: ['agent_id', 'role_title'],
-            properties: {
-              agent_id: { type: 'string', description: 'Agent id (claude, codex, agy)' },
-              role_title: { type: 'string', description: 'Short role title (e.g. 架构师, 主力程序员, 产品经理)' },
-              priority_rank: { type: 'integer', minimum: 1, maximum: 10 },
-              ownership_paths: { type: 'string', description: 'Comma-separated owned folders/files (e.g. src/core, src/server)' },
-              responsibilities: { type: 'string', description: 'Concise scope of responsibilities' },
-              enabled: { type: 'boolean' },
-            },
-          },
-        },
-        summary: { type: 'string', description: 'One-sentence summary of the team division decision' },
-      },
-    },
-  },
-  {
-    name: 'gateway_update_project_charter',
-    description: 'Update the persistent Project Charter (goal, tech stack, engineering rules, current milestone stage, or append a key architectural/handoff decision) so all future conversations in this Project inherit it automatically.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        goal: { type: 'string', description: 'Project goal and scope' },
-        stack: { type: 'string', description: 'Agreed tech stack' },
-        rules: { type: 'string', description: 'Engineering conventions & file boundary rules' },
-        stage: { type: 'string', description: 'Current project phase (e.g. 立项规划, 架构设计, 并行开发, 联调验收)' },
-        append_decision: { type: 'string', description: 'Append a concise milestone/handoff decision without overwriting history' },
-      },
-    },
-  },
-  {
-    name: 'gateway_manage_milestones',
-    description: 'Create, update, or list the persistent Project Milestones / Verifiable Task Checklist so all agents stay strictly aligned across threads and handoffs.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        action: { type: 'string', enum: ['plan', 'update', 'list'], description: 'plan=add/upsert checklist items, update=update status/evidence, list=read current board' },
-        replace: { type: 'boolean', description: 'When action=plan, set true only to replace the entire checklist cleanly (default false merges safely)' },
-        summary: { type: 'string', description: 'One-sentence summary of milestone plan or progress update' },
-        items: {
-          type: 'array',
-          maxItems: 30,
-          items: {
-            type: 'object',
-            properties: {
-              milestone_id: { type: 'string', description: 'Existing milestone_id when updating' },
-              seq_no: { type: 'integer', minimum: 1 },
-              phase: { type: 'string', description: 'Milestone phase tag, e.g. M1 基础角色, M2 掩体射击' },
-              title: { type: 'string', description: 'Concrete deliverable task title' },
-              owner_agent_id: { type: 'string', description: 'Owner agent id (claude, codex, agy)' },
-              acceptance_criteria: { type: 'string', description: 'Concrete verifiable acceptance criteria' },
-              status: { type: 'string', enum: ['todo', 'in_progress', 'in_review', 'done', 'blocked'] },
-              evidence: { type: 'string', description: 'Verification proof, test output, or files produced' },
-            },
-          },
-        },
-      },
-    },
-  },
-];
+      const calls = Array.isArray(args.calls) ? args.calls.slice(0, 5) : [];
       if (calls.length === 0) {
         throw new Error('gateway_ask_agents requires a non-empty calls array');
       }

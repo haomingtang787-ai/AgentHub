@@ -929,8 +929,12 @@ export class ProviderPricingService {
     const thinkTok = Number(usage?.thinking_tokens || 0);
     const semantics = usage?.input_token_semantics || (agentId === 'codex' ? 'openai' : 'anthropic');
 
-    // OpenAI/Codex `input_tokens` includes `cached_input_tokens`; Anthropic/Agy separates them
-    const nonCachedIn = semantics === 'openai' ? Math.max(0, rawIn - cacheRead) : rawIn;
+    // OpenAI/Codex `input_tokens` includes `cached_input_tokens`; Copilot includes cache read + write; Anthropic/Agy/DSH separates them
+    const nonCachedIn = semantics === 'copilot'
+      ? Math.max(0, rawIn - cacheRead - cacheWrite)
+      : semantics === 'openai'
+        ? Math.max(0, rawIn - cacheRead)
+        : rawIn;
     const totalBillableOut = outTok + thinkTok;
 
     let costUsd = null;

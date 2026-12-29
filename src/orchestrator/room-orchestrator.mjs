@@ -448,8 +448,9 @@ export class RoomOrchestrator {
 
     const project = room.project_id && this.projectService ? this.projectService.getProject(room.project_id) : null;
     const charterGaps = project ? this.projectService.getCharterGaps(project) : null;
+    const activeIdsText = room.participants.filter((p) => p.enabled).map((p) => `@${p.agent_id}`).join('、');
     const charterTaskHint = project && charterGaps?.is_incomplete
-      ? `\n\n【必须同步落盘项目章程与分工】当前项目「${project.name}」尚未填齐：${charterGaps.missing_fields.join('、')}。请你在本次汇总中直接调用 \`gateway_update_project_charter\` 与 \`gateway_set_team_roles\`（或在回复末尾附 \`<<UPDATE_CHARTER>>...<</UPDATE_CHARTER>>\` 与 \`<<SET_ROLES>>...<</SET_ROLES>>\`），一次性填齐核心目标(goal)、技术栈(stack)、工程边界与防撞规范(rules)、当前阶段(stage)，以及全部三位成员的明确岗位(role_title)、互斥负责目录(ownership_paths)与职责边界(responsibilities)。`
+      ? `\n\n【必须同步落盘项目章程与分工】当前项目「${project.name}」尚未填齐：${charterGaps.missing_fields.join('、')}。请你在本次汇总中直接调用 \`gateway_update_project_charter\` 与 \`gateway_set_team_roles\`（或在回复末尾附 \`<<UPDATE_CHARTER>>...<</UPDATE_CHARTER>>\` 与 \`<<SET_ROLES>>...<</SET_ROLES>>\`），一次性填齐核心目标(goal)、技术栈(stack)、工程边界与防撞规范(rules)、当前阶段(stage)，以及全部已启用成员（${activeIdsText}）的明确岗位(role_title)、互斥负责目录(ownership_paths)与职责边界(responsibilities)。`
       : '';
 
     this.executeAgentTurn({
@@ -765,13 +766,25 @@ export class RoomOrchestrator {
       excludeMsgId: callerId === 'user' ? replyToMsgId : null,
     });
 
-    const others = enabledParticipants
-      .filter((p) => p.agent_id !== agentCard.agent_id)
+    const otherPeers = enabledParticipants.filter((p) => p.agent_id !== agentCard.agent_id);
+    const others = otherPeers
       .map((p) => `@${p.agent_id}(${p.role_hint || '成员'})`)
       .join('、');
+    const examplePeerId = otherPeers[0]?.agent_id || 'codex';
+    const enabledIdsList = enabledParticipants.map((p) => `@${p.agent_id}`).join('、');
+    const exampleRolesJson = JSON.stringify({
+      roles: enabledParticipants.map((p, idx) => ({
+        agent_id: p.agent_id,
+        priority_rank: idx + 1,
+        role_title: '...',
+        ownership_paths: '...',
+        responsibilities: '...',
+      })),
+    });
 
     const remainingHops = Math.max(0, roundState.maxHops - roundState.hopsUsed);
     const protocol = agentCard.metadata?.cli_protocol;
+    const supportsNativeMcp = ['claude-cli', 'codex-cli', 'copilot-cli', 'dsh-cli'].includes(protocol);
     let collabHint = '';
 
     if (isParallelPitch) {
@@ -782,15 +795,15 @@ export class RoomOrchestrator {
         `高效协作纪律：如果是方案讨论、分工建议或代码审查，请直接阅读必要文件后快速给出精炼、直击要害的结论——严禁创建临时测试脚本、严禁启动浏览器或本地服务、不要在工作区遗留任何 .tmp/.log/测试垃圾文件；只有明确派给你编写或修改正式项目代码时才动文件。`,
       ].join('\n');
     } else if (allowHandoffs && !isSynthesis && remainingHops > 0 && others) {
-      if (protocol === 'claude-cli' || protocol === 'codex-cli') {
+      if (supportsNativeMcp) {
         collabHint = [
           `同群可协作成员：${others}。`,
-          `协作技巧：① 当你打算拉其他成员讨论分工、联合评审或分工干活时，先简短输出 1 句话告诉用户你的安排（如“收到，我先并行拉 @codex 和 @agy 对一下技术栈和分工”），再调用工具，避免用户干等看不到进度；② 同时咨询多位成员时，优先调用一次 \`gateway_ask_agents\` 并行询问（单人则用 \`gateway_ask_agent\`），不要串行一个个等；③ 当团队就岗位分工、目录归属或项目目标/技术栈/里程碑达成一致时，直接调用 \`gateway_set_team_roles\` 和 \`gateway_update_project_charter\` 写入项目章程持久化，确保后续开启新对话也不会遗忘；④ 也可以在回复末尾用 \`<<CALL @${agentCard.agent_id === 'claude' ? 'codex' : 'claude'}>>具体问题<</CALL>>\` 交棒。不需要协作时直接回答即可（剩余步数：${remainingHops}）。`,
+          `协作技巧：① 当你打算拉其他成员讨论分工、联合评审或分工干活时，先简短输出 1 句话告诉用户你的安排（如“收到，我先并行拉 @${examplePeerId} 等成员对一下技术栈和分工”），再调用工具，避免用户干等看不到进度；② 同时咨询多位成员时，优先调用一次 \`gateway_ask_agents\` 并行询问（单人则用 \`gateway_ask_agent\`），不要串行一个个等；③ 当团队就岗位分工、目录归属或项目目标/技术栈/里程碑达成一致时，直接调用 \`gateway_set_team_roles\` 和 \`gateway_update_project_charter\` 写入项目章程持久化，确保后续开启新对话也不会遗忘；④ 也可以在回复末尾用 \`<<CALL @${examplePeerId}>>具体问题<</CALL>>\` 交棒。不需要协作时直接回答即可（剩余步数：${remainingHops}）。`,
         ].join('\n');
       } else {
         collabHint = [
-          `需要同群其他成员（${others}）补充或把关时，可在回复末尾附 \`<<CALL @claude>>具体问题<</CALL>>\` 交棒；不需要就直接回答（剩余步数：${remainingHops}）。`,
-          `若需要正式锁定团队分工或更新项目章程，可在回复末尾附 \`<<SET_ROLES>>{"roles":[{"agent_id":"claude","role_title":"架构师","priority_rank":1,"ownership_paths":"src/core"}]}<</SET_ROLES>>\` 或 \`<<UPDATE_CHARTER>>{"goal":"...","stack":"...","stage":"..."}<</UPDATE_CHARTER>>\`。`,
+          `需要同群其他成员（${others}）补充或把关时，可在回复末尾附 \`<<CALL @${examplePeerId}>>具体问题<</CALL>>\` 交棒；不需要就直接回答（剩余步数：${remainingHops}）。`,
+          `若需要正式锁定团队分工或更新项目章程，可在回复末尾附 \`<<SET_ROLES>>${exampleRolesJson}<</SET_ROLES>>\` 或 \`<<UPDATE_CHARTER>>{"goal":"...","stack":"...","stage":"..."}<</UPDATE_CHARTER>>\`。`,
         ].join('\n');
       }
     }
@@ -801,27 +814,25 @@ export class RoomOrchestrator {
 
     let charterCommitHint = '';
     if (project && charterGaps?.is_incomplete && !isParallelPitch && callerId === 'user') {
-      const useMcp = protocol === 'claude-cli' || protocol === 'codex-cli';
       const hasPriorChat = Boolean(transcript && transcript.trim().length > 0);
-      const actionLine = useMcp
-        ? `落盘方式：优先直接调用 MCP 工具 \`gateway_update_project_charter\`（填 \`goal\`、\`stack\`、\`rules\`、\`stage\`）和 \`gateway_set_team_roles\`（为 @claude、@codex、@agy 填 \`agent_id\`、\`priority_rank\`、\`role_title\`、\`ownership_paths\`、\`responsibilities\`）；也可在回复最末尾附 \`<<UPDATE_CHARTER>>{"goal":"...","stack":"...","rules":"...","stage":"..."}<</UPDATE_CHARTER>>\` 与 \`<<SET_ROLES>>{"roles":[{"agent_id":"claude","priority_rank":1,"role_title":"...","ownership_paths":"...","responsibilities":"..."}]}<</SET_ROLES>>\`（系统会自动剥离并落盘）。`
-        : `落盘方式：直接在回复最末尾附 \`<<UPDATE_CHARTER>>{"goal":"...","stack":"...","rules":"...","stage":"..."}<</UPDATE_CHARTER>>\` 与 \`<<SET_ROLES>>{"roles":[{"agent_id":"claude","priority_rank":1,"role_title":"...","ownership_paths":"...","responsibilities":"..."},{"agent_id":"codex","priority_rank":2,"role_title":"...","ownership_paths":"...","responsibilities":"..."},{"agent_id":"agy","priority_rank":3,"role_title":"...","ownership_paths":"...","responsibilities":"..."}]}<</SET_ROLES>>\`（系统会自动静默剥离标签并写入项目章程数据库）。`;
+      const actionLine = supportsNativeMcp
+        ? `落盘方式：优先直接调用 MCP 工具 \`gateway_update_project_charter\`（填 \`goal\`、\`stack\`、\`rules\`、\`stage\`）和 \`gateway_set_team_roles\`（为当前已启用成员 ${enabledIdsList} 填 \`agent_id\`、\`priority_rank\`、\`role_title\`、\`ownership_paths\`、\`responsibilities\`）；也可在回复最末尾附 \`<<UPDATE_CHARTER>>{"goal":"...","stack":"...","rules":"...","stage":"..."}<</UPDATE_CHARTER>>\` 与 \`<<SET_ROLES>>${exampleRolesJson}<</SET_ROLES>>\`（系统会自动剥离并落盘）。`
+        : `落盘方式：直接在回复最末尾附 \`<<UPDATE_CHARTER>>{"goal":"...","stack":"...","rules":"...","stage":"..."}<</UPDATE_CHARTER>>\` 与 \`<<SET_ROLES>>${exampleRolesJson}<</SET_ROLES>>\`（系统会自动静默剥离标签并写入项目章程数据库）。`;
       charterCommitHint = [
         `【项目章程与自主分工自动落盘纪律（重要）】`,
         `当前项目「${project.name}」章程仍缺：${charterGaps.missing_fields.join('、')}。`,
         hasPriorChat
-          ? `只要日常讨论已经形成清晰方向，或用户在消息中表达了认可/拍板/分工/开始推进/总结需求，你**必须在本轮立刻完成落盘**，把核心目标(goal)、技术栈(stack)、工程边界与防撞规范(rules)以及全部三位成员的岗位与互斥负责目录(roles)写入项目章程——绝不要只口头答应“好的我记住了/等你点头我再写”而不实际调用工具或附落盘块。若双方仍在初步探索未定方案，先给出明确路线+边界+分工建议，并先将用户已明确的核心目标写入章程。`
+          ? `只要日常讨论已经形成清晰方向，或用户在消息中表达了认可/拍板/分工/开始推进/总结需求，你**必须在本轮立刻完成落盘**，把核心目标(goal)、技术栈(stack)、工程边界与防撞规范(rules)以及全部已启用成员（${enabledIdsList}，共 ${enabledParticipants.length} 人）的岗位与互斥负责目录(roles)写入项目章程——绝不要只口头答应“好的我记住了/等你点头我再写”而不实际调用工具或附落盘块。若双方仍在初步探索未定方案，先给出明确路线+边界+分工建议，并先将用户已明确的核心目标写入章程。`
           : `若用户在首轮消息里已经清晰给出了项目目标或技术偏好，请在回应方案与建议分工的同时，直接把已明确的核心目标(goal)及初版技术栈/边界/推荐分工写入章程（后续可随时随讨论修订）。`,
         actionLine,
       ].join('\n');
     } else if (project && charterGaps?.is_incomplete && isParallelPitch) {
-      charterCommitHint = `【立项提示】本项目章程尚未填齐（${charterGaps.missing_fields.join('、')}）。请在你的方案建议末尾，顺带给出简短的「核心目标 / 推荐技术栈 / 边界约束 / 三人分工建议」，方便用户确认或汇总后一键落盘。`;
+      charterCommitHint = `【立项提示】本项目章程尚未填齐（${charterGaps.missing_fields.join('、')}）。请在你的方案建议末尾，顺带给出简短的「核心目标 / 推荐技术栈 / 边界约束 / 团队分工建议（覆盖 ${enabledIdsList}）」，方便用户确认或汇总后一键落盘。`;
     }
 
     let milestoneDisciplineHint = '';
     if (project && !isParallelPitch) {
-      const useMcp = protocol === 'claude-cli' || protocol === 'codex-cli';
-      const msTool = useMcp
+      const msTool = supportsNativeMcp
         ? 'MCP 工具 `gateway_manage_milestones`（或回复末尾附 `<<MILESTONES>>{"action":"plan","items":[...]}<</MILESTONES>>`）'
         : '回复末尾附 `<<MILESTONES>>{"action":"plan","items":[{"phase":"M1","title":"...","owner_agent_id":"claude","acceptance_criteria":"...","status":"todo"}]}<</MILESTONES>>`';
       milestoneDisciplineHint = `【里程碑任务板闭环纪律】推进开发或拆解阶段计划时，用 ${msTool} 维护可验收任务清单；完成某项里程碑后务必填写验证证据（evidence），需要用户实机验收的标为 \`in_review\`，不要未经验证直接标 \`done\`。`;

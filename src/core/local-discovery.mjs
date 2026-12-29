@@ -691,7 +691,13 @@ async function discoverModelCatalog({ home, agyCommand, cacheDir = null, onAgyRe
         { id: 'gpt-5-mini', label: 'GPT-5 Mini' },
         { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
       ],
-      efforts: [],
+      efforts: [
+        { id: '', label: '默认' },
+        { id: 'low', label: '低' },
+        { id: 'medium', label: '中' },
+        { id: 'high', label: '高' },
+        { id: 'xhigh', label: '极高' },
+      ],
     },
     dsh: {
       default_model: 'deepseek-flash',

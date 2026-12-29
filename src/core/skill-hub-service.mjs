@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+export const SKILL_HUB_AGENTS = ['claude', 'codex', 'agy', 'copilot', 'dsh'];
+
 function sanitizeSlug(raw) {
   return String(raw || '')
     .trim()
@@ -33,10 +35,12 @@ function parseSkillFrontmatter(skillMdPath) {
 
 /**
  * SkillHubService:
- * 100% standalone unified Skill manager & cross-Agent synchronizer across native Windows directories:
- *  - Claude: ~/.claude/skills
- *  - Codex:  ~/.codex/skills
- *  - Agy:    ~/.gemini/config/skills
+ * 100% standalone unified Skill manager & cross-Agent synchronizer across ALL 5 native Windows CLI directories:
+ *  - Claude:  ~/.claude/skills
+ *  - Codex:   ~/.codex/skills
+ *  - Agy:     ~/.gemini/config/skills
+ *  - Copilot: ~/.copilot/skills
+ *  - DSH:     $DSH_HOME/skills (default ~/.dsh/skills)
  */
 export class SkillHubService {
   constructor({ logger = null } = {}) {
@@ -45,10 +49,15 @@ export class SkillHubService {
 
   getRoots() {
     const home = process.env.USERPROFILE || os.homedir();
+    const dshHome = process.env.DSH_HOME && fs.existsSync(process.env.DSH_HOME)
+      ? process.env.DSH_HOME
+      : path.win32.join(home, '.dsh');
     return {
       claude: path.win32.join(home, '.claude', 'skills'),
       codex: path.win32.join(home, '.codex', 'skills'),
       agy: path.win32.join(home, '.gemini', 'config', 'skills'),
+      copilot: path.win32.join(home, '.copilot', 'skills'),
+      dsh: path.win32.join(dshHome, 'skills'),
     };
   }
 
@@ -77,7 +86,7 @@ export class SkillHubService {
             slug,
             name: meta.name || slug,
             description: meta.description || '',
-            installed: { claude: false, codex: false, agy: false },
+            installed: Object.fromEntries(SKILL_HUB_AGENTS.map((a) => [a, false])),
             paths: {},
             primary_path: full,
             has_references: fs.existsSync(path.win32.join(full, 'references')),
@@ -91,19 +100,20 @@ export class SkillHubService {
       }
     };
 
-    scanRoot('claude', roots.claude);
-    scanRoot('codex', roots.codex);
-    scanRoot('agy', roots.agy);
+    for (const aid of SKILL_HUB_AGENTS) {
+      scanRoot(aid, roots[aid]);
+    }
 
     const skills = [...map.values()].sort((a, b) => a.slug.localeCompare(b.slug));
     return {
-      roots: { claude: roots.claude, codex: roots.codex, agy: roots.agy },
+      agents: [...SKILL_HUB_AGENTS],
+      roots,
       total: skills.length,
       skills,
     };
   }
 
-  syncSkillToTargets(slug, targets = ['claude', 'codex', 'agy']) {
+  syncSkillToTargets(slug, targets = SKILL_HUB_AGENTS) {
     const cleanSlug = sanitizeSlug(slug);
     if (!cleanSlug) throw Object.assign(new Error('Invalid skill slug'), { status: 400 });
     const listing = this.listUnifiedSkills();
@@ -113,8 +123,8 @@ export class SkillHubService {
     }
 
     const roots = this.getRoots();
-    const validTargets = (Array.isArray(targets) ? targets : ['claude', 'codex', 'agy'])
-      .filter((t) => ['claude', 'codex', 'agy'].includes(t));
+    const validTargets = (Array.isArray(targets) && targets.length > 0 ? targets : SKILL_HUB_AGENTS)
+      .filter((t) => SKILL_HUB_AGENTS.includes(t));
 
     const synced = [];
     for (const agentId of validTargets) {
@@ -133,7 +143,7 @@ export class SkillHubService {
   }
 
   toggleSkillOnAgent(slug, agentId, enabled) {
-    if (!['claude', 'codex', 'agy'].includes(agentId)) {
+    if (!SKILL_HUB_AGENTS.includes(agentId)) {
       throw Object.assign(new Error(`Unsupported target agent: ${agentId}`), { status: 400 });
     }
     if (enabled) {
@@ -144,7 +154,7 @@ export class SkillHubService {
     const rec = listing.skills.find((s) => s.slug === slug);
     if (!rec) throw Object.assign(new Error(`Skill not found: ${slug}`), { status: 404 });
 
-    const activeCount = ['claude', 'codex', 'agy'].filter((k) => rec.installed[k]).length;
+    const activeCount = SKILL_HUB_AGENTS.filter((k) => rec.installed[k]).length;
     if (activeCount <= 1) {
       throw Object.assign(new Error('这是该 Skill 在本机的唯一副本，为防止数据丢失已阻止移除'), { status: 400 });
     }
@@ -156,7 +166,7 @@ export class SkillHubService {
     return { ok: true, slug, agent_id: agentId, enabled: false, listing: this.listUnifiedSkills() };
   }
 
-  createUnifiedSkill({ slug, name = '', description = '', instructions = '', targets = ['claude', 'codex', 'agy'] }) {
+  createUnifiedSkill({ slug, name = '', description = '', instructions = '', targets = SKILL_HUB_AGENTS }) {
     const cleanSlug = sanitizeSlug(slug || name);
     if (!cleanSlug) throw Object.assign(new Error('Skill 标识不能为空（支持字母、数字、短横线）'), { status: 400 });
     const cleanDesc = String(description || `${cleanSlug} custom local skill`).trim().slice(0, 240);
@@ -173,8 +183,8 @@ export class SkillHubService {
     ].join('\n');
 
     const roots = this.getRoots();
-    const validTargets = (Array.isArray(targets) && targets.length > 0 ? targets : ['claude', 'codex', 'agy'])
-      .filter((t) => ['claude', 'codex', 'agy'].includes(t));
+    const validTargets = (Array.isArray(targets) && targets.length > 0 ? targets : SKILL_HUB_AGENTS)
+      .filter((t) => SKILL_HUB_AGENTS.includes(t));
 
     const createdPaths = [];
     for (const agentId of validTargets) {

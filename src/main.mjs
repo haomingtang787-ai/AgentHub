@@ -69,7 +69,7 @@ export async function startGateway({
     } catch { /* ignore */ }
   }
   const hasAutoDiscoverCards = cardsHint.some(
-    (c) => c.metadata?.auto_discover === true || ['claude-cli', 'codex-cli', 'agy-cli'].includes(c.metadata?.cli_protocol)
+    (c) => c.metadata?.auto_discover === true || ['claude-cli', 'codex-cli', 'agy-cli', 'copilot-cli', 'dsh-cli'].includes(c.metadata?.cli_protocol)
   );
   if (hasAutoDiscoverCards) {
     await discoveryService.runDiscovery({ cardsHint });

@@ -76,7 +76,7 @@
         <button class="sb-nav-item" data-view="ecology">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
           <span>本机生态</span>
-          <span class="sb-pill" id="sb-eco-pill">3/3</span>
+          <span class="sb-pill" id="sb-eco-pill">5/5</span>
         </button>
         <button class="sb-nav-item" data-view="ops">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
@@ -101,7 +101,7 @@
         <button class="sb-nav-item sb-footer-settings" data-view="settings" title="应用设置、协作团队开关与版本更新 (Ctrl+,)">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           <span>设置与团队</span>
-          <span class="sb-pill" id="sb-ver-pill">v1.2.0</span>
+          <span class="sb-pill" id="sb-ver-pill">v1.4.0</span>
           <span class="sb-dot hidden" id="sb-update-dot"></span>
         </button>
       </div>
@@ -163,7 +163,7 @@
           <div class="chat-view-left">
             <div class="seg-control" role="tablist" aria-label="对话视图模式">
               <button type="button" id="btn-view-stream" class="seg-btn active" data-chat-layout="stream" title="按时间顺序合并显示全部对话">时间线</button>
-              <button type="button" id="btn-view-split3" class="seg-btn" data-chat-layout="split3" title="拆分为 3 栏，并排对照 Claude / Codex / Agy 的全部回复与实时生成">三栏分屏</button>
+              <button type="button" id="btn-view-split3" class="seg-btn" data-chat-layout="split3" title="按已启用成员拆分为多栏，并排对照各位 Agent 的全部回复与实时生成">多栏分屏</button>
             </div>
             <span class="view-bar-sep"></span>
             <div id="agent-filter-pills" class="agent-filter-pills" role="tablist" aria-label="按 Agent 分解校验成果"></div>
@@ -284,7 +284,7 @@
                       <span id="perm-pill-label">自动</span>
                       <span class="chev">▾</span>
                     </button>
-                    <button type="button" id="btn-model-picker" class="ctrl-pill" title="分别为 @claude / @codex / @agy 选择模型与思考强度">
+                    <button type="button" id="btn-model-picker" class="ctrl-pill" title="分别为本群各 Agent 选择模型与思考强度">
                       <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
                       <span id="model-pill-label">模型 · 本机默认</span>
                       <span class="chev">▾</span>
@@ -573,6 +573,7 @@
           <button type="button" class="preset-chip" data-role-preset="std">Claude 架构 · Codex 程序员 · Agy 产品</button>
           <button type="button" class="preset-chip" data-role-preset="pm-agy">Agy #1 产品经理 · Codex 程序员 · Claude 审查</button>
           <button type="button" class="preset-chip" data-role-preset="dev-codex">Codex #1 主程 · Claude 架构 · Agy 体验测试</button>
+          <button type="button" class="preset-chip" data-role-preset="full-5">5 人全员（启用 Copilot + DSH）</button>
         </div>
         <div id="roles-editor-list" class="roles-editor-list"></div>
       </div>
@@ -703,6 +704,7 @@
               <option value="std">标准研发：Claude #1 架构师 · Codex #2 主力程序员 · Agy #3 产品经理</option>
               <option value="pm-agy">产品驱动：Agy #1 产品经理 · Codex #2 主力程序员 · Claude #3 架构审查</option>
               <option value="dev-codex">主程驱动：Codex #1 主程 · Claude #2 架构师 · Agy #3 测试体验</option>
+              <option value="full-5">5 人全员：Claude 架构 · Codex 后端 · Agy 验收 · Copilot 前端 · DSH 测试</option>
             </select>
           </label>
           <label class="field">
@@ -799,11 +801,13 @@
           <form id="ms-add-form" class="ms-add-form">
             <input id="ms-in-phase" type="text" placeholder="阶段（如 M1）" style="width:104px;" />
             <input id="ms-in-title" type="text" placeholder="任务交付标题（必填）" style="flex:1.4;min-width:150px;" required />
-            <select id="ms-in-owner" style="width:105px;">
+            <select id="ms-in-owner" style="width:110px;">
               <option value="">待认领</option>
               <option value="claude">@claude</option>
               <option value="codex">@codex</option>
               <option value="agy">@agy</option>
+              <option value="copilot">@copilot</option>
+              <option value="dsh">@dsh</option>
             </select>
             <input id="ms-in-acc" type="text" placeholder="验收标准（选填）" style="flex:1.4;min-width:140px;" />
             <button type="submit" class="btn-primary-flat" style="height:30px;padding:0 12px;">+ 添加</button>
@@ -815,7 +819,7 @@
       <div class="dialog-foot" style="justify-content:space-between;">
         <button id="btn-delete-project" type="button" class="btn-ghost-xs" style="color:var(--err);">删除项目</button>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button id="btn-auto-fill-charter" type="button" class="btn-secondary" title="让当前 #1 负责人阅读本对话记录，自动提炼并写入核心目标、技术栈、边界规范与三人分工">AI 自动提炼并落盘</button>
+          <button id="btn-auto-fill-charter" type="button" class="btn-secondary" title="让当前 #1 负责人阅读本对话记录，自动提炼并写入核心目标、技术栈、边界规范与全员分工">AI 自动提炼并落盘</button>
           <button id="charter-modal-cancel" type="button" class="btn-secondary">取消</button>
           <button id="btn-save-charter" type="button" class="btn-primary-flat">保存章程与分工</button>
         </div>
@@ -871,7 +875,7 @@
       </div>
       <div class="dialog-body">
         <div class="section-label" style="margin-bottom:0;">各 Agent 渠道倍率（默认 1.0，例如半价中转填 0.5）</div>
-        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;">
           <label class="field">
             <span>@claude 倍率</span>
             <input id="cp-mult-claude" type="number" step="0.05" min="0.01" max="20" value="1" />
@@ -883,6 +887,14 @@
           <label class="field">
             <span>@agy 倍率</span>
             <input id="cp-mult-agy" type="number" step="0.05" min="0.01" max="20" value="1" />
+          </label>
+          <label class="field">
+            <span>@copilot 倍率</span>
+            <input id="cp-mult-copilot" type="number" step="0.05" min="0.01" max="20" value="1" />
+          </label>
+          <label class="field">
+            <span>@dsh 倍率</span>
+            <input id="cp-mult-dsh" type="number" step="0.05" min="0.01" max="20" value="1" />
           </label>
         </div>
 
@@ -1039,6 +1051,8 @@
               <label class="check-row"><input id="new-skill-tgt-claude" type="checkbox" checked /><span>Claude</span></label>
               <label class="check-row"><input id="new-skill-tgt-codex" type="checkbox" checked /><span>Codex</span></label>
               <label class="check-row"><input id="new-skill-tgt-agy" type="checkbox" checked /><span>Agy</span></label>
+              <label class="check-row"><input id="new-skill-tgt-copilot" type="checkbox" checked /><span>Copilot</span></label>
+              <label class="check-row"><input id="new-skill-tgt-dsh" type="checkbox" checked /><span>DSH</span></label>
             </div>
           </div>
         </div>
