@@ -127,6 +127,7 @@ export class SessionSpendService {
     timestampMs,
     hasRateLimits = false,
     requestMultiplier = 0,
+    explicitIsSubscription = undefined,
   }) {
     const prov = this.providerPricingService?.providers?.[agentId] || {};
     const fallbackModel = agentId === 'claude'
@@ -149,11 +150,13 @@ export class SessionSpendService {
     let isSub;
     if (agentId === 'agy') {
       isSub = true;
+    } else if (isClearlyThirdPartyApiModel) {
+      isSub = false;
+    } else if (typeof explicitIsSubscription === 'boolean') {
+      isSub = explicitIsSubscription;
     } else if (agentId === 'copilot') {
       isSub = !prov.is_third_party;
     } else if (agentId === 'dsh') {
-      isSub = false;
-    } else if (isClearlyThirdPartyApiModel) {
       isSub = false;
     } else if (hasRateLimits) {
       isSub = true;
@@ -949,9 +952,57 @@ export class SessionSpendService {
   }
 
   /**
+   * Reads real AgentHub turn usage persisted in SQLite `room_messages.usage_json`.
+   * Essential because AgentHub launches Claude (`--no-session-persistence`) and Codex (`--ephemeral`)
+   * without writing native `~/.claude/projects` or `~/.codex/sessions` JSONL files!
+   */
+  scanGatewayRoomUsageEvents() {
+    if (!this.db) return [];
+    const out = [];
+    try {
+      const rows = this.db.prepare(`
+        SELECT sender_id, created_at, usage_json
+        FROM room_messages
+        WHERE sender_type = 'agent' AND usage_json IS NOT NULL
+        ORDER BY created_at ASC
+      `).all();
+      for (const r of rows) {
+        const src = String(r.sender_id || '').trim().toLowerCase();
+        if (!['claude', 'codex', 'agy', 'copilot', 'dsh'].includes(src)) continue;
+        let u;
+        try { u = JSON.parse(r.usage_json); } catch { continue; }
+        if (!u || typeof u !== 'object') continue;
+        const inTok = Number(u.input_tokens || 0);
+        const cacheRead = Number(u.cache_read_tokens ?? u.cached_input_tokens ?? 0);
+        const cacheWrite = Number(u.cache_creation_tokens || 0);
+        const outTok = Number(u.output_tokens || 0);
+        const thinkTok = Number(u.thinking_tokens || 0);
+        if (inTok <= 0 && cacheRead <= 0 && cacheWrite <= 0 && outTok <= 0 && thinkTok <= 0) continue;
+        const tsMs = Date.parse(r.created_at || '') || Date.now();
+        out.push({
+          source: src,
+          agentId: src,
+          model: u.actual_model || u.pricing_model || '',
+          // enrichTurnUsage already stored fresh non-cached input_tokens (rawIn - cacheRead),
+          // so use 'anthropic' semantics here to avoid double-subtracting cacheReadTokens.
+          inputTokens: inTok,
+          cacheReadTokens: cacheRead,
+          cacheWriteTokens: cacheWrite,
+          outputTokens: outTok,
+          thinkingTokens: thinkTok,
+          semantics: 'anthropic',
+          timestampMs: tsMs,
+          explicitIsSubscription: typeof u.is_subscription === 'boolean' ? u.is_subscription : undefined,
+        });
+      }
+    } catch { /* ignore if table unavailable */ }
+    return out;
+  }
+
+  /**
    * Computes REAL-TIME local spend ("当时开销") across Today / 7 Days / 30 Days directly
-   * from ALL 5 native CLI stores (Claude, Codex, Agy, GitHub Copilot, DeepSeek Harness / DSH)
-   * using AgentHub's standalone pricing + DeepSeek Peak/Off-Peak 50% engine.
+   * from ALL 5 native CLI stores PLUS AgentHub's own SQLite turn ledger (covering ephemeral
+   * `--no-session-persistence` Claude & `--ephemeral` Codex runs without double-counting).
    */
   getSpendLedger({ days = 30 } = {}) {
     this.providerPricingService?.refreshIfChanged();
@@ -1022,23 +1073,44 @@ export class SessionSpendService {
       else if (p.tier === 'off_peak') b.off_peak_cny += p.cost_cny;
     };
 
+    const recordEvent = (source, ev) => {
+      const p = this.priceEvent(ev);
+      if (bySourceAll[source]) addTo(bySourceAll[source], p);
+      if (ev.timestampMs < cutoffRange) return;
+      addTo(month, p);
+      if (ev.timestampMs >= cutoff7) addTo(week, p);
+      if (p.bj_date === todayKey) addTo(today, p);
+      if (bySource[source]) addTo(bySource[source], p);
+
+      if (!byModel.has(p.model)) byModel.set(p.model, { model: p.model, is_subscription: p.is_subscription, ...makeBucket() });
+      addTo(byModel.get(p.model), p);
+
+      if (ev.timestampMs >= cutoff7) {
+        if (!byDay.has(p.bj_date)) byDay.set(p.bj_date, { date: p.bj_date, ...makeBucket() });
+        addTo(byDay.get(p.bj_date), p);
+      }
+    };
+
+    // 1. Native CLI session logs (record per-source timestamps for dedup on non-ephemeral CLIs)
+    const nativeTsBySource = { claude: [], codex: [], agy: [], copilot: [], dsh: [] };
     for (const s of native) {
       for (const ev of s.events) {
-        const p = this.priceEvent(ev);
-        if (bySourceAll[s.source]) addTo(bySourceAll[s.source], p);
-        if (ev.timestampMs < cutoffRange) continue;
-        addTo(month, p);
-        if (ev.timestampMs >= cutoff7) addTo(week, p);
-        if (p.bj_date === todayKey) addTo(today, p);
-        if (bySource[s.source]) addTo(bySource[s.source], p);
+        if (nativeTsBySource[s.source]) nativeTsBySource[s.source].push(ev.timestampMs);
+        recordEvent(s.source, ev);
+      }
+    }
 
-        if (!byModel.has(p.model)) byModel.set(p.model, { model: p.model, is_subscription: p.is_subscription, ...makeBucket() });
-        addTo(byModel.get(p.model), p);
-
-        if (ev.timestampMs >= cutoff7) {
-          if (!byDay.has(p.bj_date)) byDay.set(p.bj_date, { date: p.bj_date, ...makeBucket() });
-          addTo(byDay.get(p.bj_date), p);
-        }
+    // 2. AgentHub SQLite `room_messages` usage ledger:
+    //    - Claude (`--no-session-persistence`) and Codex (`--ephemeral`) NEVER write native logs -> include all.
+    //    - Agy / Copilot / DSH write native logs -> only fill in turns missed by native logs (>90s from any native event).
+    const gatewayEvents = this.scanGatewayRoomUsageEvents();
+    for (const ev of gatewayEvents) {
+      if (ev.source === 'claude' || ev.source === 'codex') {
+        recordEvent(ev.source, ev);
+      } else {
+        const nativeArr = nativeTsBySource[ev.source] || [];
+        const coveredByNative = nativeArr.some((ts) => Math.abs(ts - ev.timestampMs) <= 90_000);
+        if (!coveredByNative) recordEvent(ev.source, ev);
       }
     }
 
@@ -1068,7 +1140,7 @@ export class SessionSpendService {
       bj_today: todayKey,
       window_days: windowDays,
       deepseek_tier_now: resolveDeepSeekPricingTier(new Date(nowMs), this.providerPricingService?.overrides?.cn_holidays),
-      source_mode: 'native-standalone-logs-5cli',
+      source_mode: 'native-logs-plus-gateway-5cli',
       today: roundBucket(today),
       last_7d: roundBucket(week),
       last_30d: roundBucket(month),

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { newId, nowIso } from '../core/ids.mjs';
+import { redactSecretsInText } from '../core/logger.mjs';
 import { parseHandoffDirectives, parseMentions } from '../core/room-service.mjs';
 import { TaskError } from '../core/task-service.mjs';
 
@@ -202,6 +203,8 @@ export class RoomOrchestrator {
           status_text: t.status_text,
           partial_text: t.partial_text,
           steps: t.steps || [],
+          activities: t.activities || [],
+          thinking_preview: t.thinking_preview || '',
           provider_name: t.provider_name || null,
           actual_model: t.actual_model || null,
           ttft_ms: t.ttft_ms ?? null,
@@ -254,7 +257,7 @@ export class RoomOrchestrator {
    * Entry point when user posts a message in a Collaboration Room.
    * Returns immediately after persisting user message & launching async round execution.
    */
-  postUserMessage(roomId, { text, mode = null, maxHops = null, attachments = [] }) {
+  postUserMessage(roomId, { text, mode = null, maxHops = null, attachments = [], targetAgentId = null }) {
     const room = this.roomService.getRoom(roomId);
     if (!room) throw new TaskError('ROOM_NOT_FOUND', `Room not found: ${roomId}`, 404);
     const cleanText = String(text || '').trim();
@@ -325,7 +328,8 @@ export class RoomOrchestrator {
     const roundId = newId('rnd');
     const traceId = newId('trc');
 
-    const route = parseMentions(cleanText, room.participants);
+    const preferredTarget = targetAgentId || room.direct_agent_id || null;
+    const route = parseMentions(cleanText, room.participants, { preferredTarget });
     if (route.targets.length === 0) {
       throw new TaskError('NO_AGENTS_IN_ROOM', 'No enabled agents available in this room', 400);
     }
@@ -357,6 +361,7 @@ export class RoomOrchestrator {
       roomId,
       traceId,
       mode: effectiveMode,
+      isPrivateDirect: route.mode === 'direct_focus' || Boolean(room.direct_agent_id),
       maxHops: effectiveMaxHops,
       hopsUsed: 0,
       canceled: false,
@@ -516,6 +521,7 @@ export class RoomOrchestrator {
             content: `${partial}\n\n*(已截断)*`,
             traceMeta: {
               steps: (live.all_steps || live.steps || []).slice(0, 40),
+              activities: (live.activities || []).slice(0, 40),
               touched_files: [...(live.touched_files || [])],
               model_override: live.model_override || '',
               effort_level: live.effort_level || '',
@@ -562,9 +568,81 @@ export class RoomOrchestrator {
     return { canceled: true, task_ids: ids, preserved_partial: preservedAnyPartial };
   }
 
+  /**
+   * Analyzes the active team's role division (from Project Charter roles or Room role hints)
+   * to identify Reviewers/Auditors, Implementers, and Directory Owners for autonomous handoffs.
+   */
+  analyzeTeamCollaborationGraph(room, project = null) {
+    const genericRoleRe = /^(?:#\d+\s*)?(?:待协商|待定|默认|主控|主控优先|主力协作|可选协作|协作|群成员|成员|orchestrator|worker|assistant)$/i;
+    const reviewerRe = /(?:评审|审查|验收|把关|审核|复核|测试|质检|review|audit|qa|test|accept)/i;
+    const implementerRe = /(?:开发|主程|程序员|实现|编码|前端|后端|全栈|主导|ai|关卡|管线|dev|engineer|coder|implement|frontend|backend)/i;
+    const isConcreteRole = (title) => {
+      const clean = String(title || '').split(/[·\-—（(]/)[0].replace(/#\d+/g, '').trim();
+      return clean.length >= 2 && !genericRoleRe.test(clean);
+    };
+
+    const enabledParts = (room?.participants || []).filter((p) => p.enabled);
+    const projRolesById = new Map((project?.roles || []).map((r) => [r.agent_id, r]));
+
+    const members = enabledParts.map((p) => {
+      const pr = projRolesById.get(p.agent_id);
+      const roleTitle = String(pr?.role_title || p.role_hint || '').trim();
+      const ownershipPaths = String(pr?.ownership_paths || '').trim();
+      const responsibilities = String(pr?.responsibilities || '').trim();
+      const combined = `${roleTitle} ${responsibilities}`;
+      const isReviewerRole = reviewerRe.test(roleTitle) || (reviewerRe.test(responsibilities) && !ownershipPaths);
+      const noWriteRole = /不占.*写权限|仅.*评审|只读/.test(responsibilities);
+      const isPureReviewer = isReviewerRole && (!ownershipPaths || noWriteRole);
+      const isImplementer = !isPureReviewer && (Boolean(ownershipPaths) || implementerRe.test(roleTitle) || (implementerRe.test(combined) && !isReviewerRole));
+      return {
+        agent_id: p.agent_id,
+        priority_rank: pr?.priority_rank ?? p.priority_rank ?? 50,
+        role_title: roleTitle,
+        ownership_paths: ownershipPaths,
+        responsibilities,
+        is_concrete: isConcreteRole(roleTitle),
+        is_reviewer: isReviewerRole,
+        is_pure_reviewer: isPureReviewer,
+        is_implementer: isImplementer,
+      };
+    });
+
+    const hasOwnership = members.some((m) => m.ownership_paths.length > 0);
+    const concreteCount = members.filter((m) => m.is_concrete).length;
+    const hasStructuredDivision = hasOwnership || concreteCount >= 2;
+
+    const reviewers = members
+      .filter((m) => m.is_reviewer)
+      .sort((a, b) => Number(b.is_pure_reviewer) - Number(a.is_pure_reviewer) || a.priority_rank - b.priority_rank);
+    const implementers = members
+      .filter((m) => m.is_implementer)
+      .sort((a, b) => a.priority_rank - b.priority_rank);
+    const directoryOwners = members
+      .filter((m) => m.ownership_paths.length > 0)
+      .sort((a, b) => a.priority_rank - b.priority_rank);
+
+    return { hasStructuredDivision, members, reviewers, implementers, directoryOwners };
+  }
+
+  /**
+   * Distinguishes whether a parallel multi-@ / @all round is:
+   *  - 'role_work': Team already has assigned roles/ownership and is executing their own parts concurrently.
+   *  - 'pitch': Unassigned brainstorming or explicit proposal-comparison round.
+   */
+  classifyParallelRound(room, userText) {
+    const text = String(userText || '');
+    const explicitCompare = /(?:对比方案|方案对比|各自给.{0,8}方案|分别给.{0,8}方案|先给出大致方案|选型对比|哪个方案好|\bpk\b)/i.test(text);
+    if (explicitCompare) return 'pitch';
+
+    const proj = room?.project_id && this.projectService ? this.projectService.getProject(room.project_id) : null;
+    const graph = this.analyzeTeamCollaborationGraph(room, proj);
+    return graph.hasStructuredDivision ? 'role_work' : 'pitch';
+  }
+
   async runRound({ room, roundState, userMsg, route, userText }) {
     // Parallel fan-out whenever user selects 2+ agents simultaneously (e.g. "@claude @codex ...", "@codex @agy ...", or "@all ...")!
     if (route.targets.length > 1) {
+      const parallelKind = this.classifyParallelRound(room, userText);
       const results = await Promise.all(
         route.targets.map((agentId) =>
           this.executeAgentTurn({
@@ -575,15 +653,81 @@ export class RoomOrchestrator {
             parentTaskId: null,
             callerId: 'user',
             replyToMsgId: userMsg.room_msg_id,
-            allowHandoffs: false, // Each mentioned agent pitches independently in parallel
+            allowHandoffs: false, // Each mentioned agent executes or pitches independently in parallel
             allowFailover: false,
             isParallelPitch: true,
+            parallelKind,
           })
         )
       );
 
+      // Post-delivery consolidated auto-review handoff for assigned role_work parallel batches:
+      // Once parallel implementers finish writing code (or emit a deferred <<CALL @reviewer>>),
+      // wake the assigned Reviewer ONCE to review all newly delivered changes together!
+      if (parallelKind === 'role_work' && roundState.mode === 'collab' && !roundState.canceled) {
+        const liveRoom = this.roomService.getRoom(room.room_id) || room;
+        const proj = liveRoom.project_id && this.projectService ? this.projectService.getProject(liveRoom.project_id) : null;
+        const graph = this.analyzeTeamCollaborationGraph(liveRoom, proj);
+        if (graph.hasStructuredDivision && graph.reviewers.length > 0 && roundState.hopsUsed < roundState.maxHops) {
+          const delivering = results.filter((r) => {
+            if (!r?.ok) return false;
+            const touched = Array.isArray(r.touchedFiles) && r.touchedFiles.length > 0;
+            const askedReview = Array.isArray(r.deferredCalls) && r.deferredCalls.some((c) =>
+              graph.reviewers.some((rv) => rv.agent_id === this.roomService.resolveParticipantByAlias(liveRoom, c.targetAlias)?.agent_id)
+            );
+            return touched || askedReview;
+          });
+          const deliveringIds = new Set(delivering.map((r) => r.actualAgentId));
+          const reviewer = graph.reviewers.find((rv) => !deliveringIds.has(rv.agent_id));
+          if (delivering.length > 0 && reviewer) {
+            const guardErr = this.checkHopAndCycleGuard(roundState, 'parallel_batch', reviewer.agent_id);
+            if (!guardErr) {
+              const summaryLines = delivering.map((r) => {
+                const files = (r.touchedFiles || []).slice(0, 12).map((f) => path.win32.basename(f)).join(', ');
+                const callNote = (r.deferredCalls || [])
+                  .filter((c) => this.roomService.resolveParticipantByAlias(liveRoom, c.targetAlias)?.agent_id === reviewer.agent_id)
+                  .map((c) => c.prompt)
+                  .join('；');
+                return `- @${r.actualAgentId}：${files ? `改动文件 [${files}]` : '已提交阶段成果'}${callNote ? ` · 请求说明：${callNote}` : ''}`;
+              });
+              const reviewPrompt = [
+                `并行分工推进刚刚完成以下成员的新改动，现自动交棒给你（@${reviewer.agent_id} · ${reviewer.role_title}）进行统一评审把关：`,
+                ...summaryLines,
+                `请对照项目章程与目录边界核查最新代码、类型/构建验证与验收证据；如无阻断问题直接给出评审结论并更新里程碑为 in_review；如发现阻断缺陷可直接呼叫对应目录负责人修复。`,
+              ].join('\n');
+
+              roundState.delegatedPeers.add(reviewer.agent_id);
+              this.roomService.appendRoomMessage({
+                roomId: liveRoom.room_id,
+                roundId: roundState.roundId,
+                traceId: roundState.traceId,
+                taskId: roundState.rootTaskId,
+                senderType: 'agent',
+                senderId: delivering.map((r) => r.actualAgentId).join('+'),
+                targetAgentId: reviewer.agent_id,
+                replyToMsgId: userMsg.room_msg_id,
+                kind: 'handoff',
+                content: `并行分工交付完成，自动交棒 @${reviewer.agent_id} 统一评审验收：\n${summaryLines.join('\n')}`,
+              });
+
+              await this.executeAgentTurn({
+                room: liveRoom,
+                roundState,
+                agentId: reviewer.agent_id,
+                prompt: reviewPrompt,
+                parentTaskId: roundState.rootTaskId,
+                callerId: delivering[0].actualAgentId,
+                replyToMsgId: delivering[0].roomMsgId || userMsg.room_msg_id,
+                allowHandoffs: roundState.hopsUsed < roundState.maxHops,
+                allowFailover: false,
+              });
+              return;
+            }
+          }
+        }
+      }
+
       // For explicit @all broadcast, run optional #1 Lead synthesis if auto_synthesize is enabled.
-      // For explicit multi-@ (e.g. "@claude @codex ..."), let each member give their own independent方案 cleanly!
       const lead = room.participants.find((p) => p.enabled);
       const anySuccess = results.some((r) => r.ok);
       if (route.mode === 'broadcast' && room.auto_synthesize && anySuccess && lead && !roundState.canceled) {
@@ -591,7 +735,9 @@ export class RoomOrchestrator {
           room,
           roundState,
           agentId: lead.agent_id,
-          prompt: `请作为本群 #1 负责人（${lead.role_hint || '主控'}），综合上面各位成员（${route.targets.map((id) => `@${id}`).join('、')}）的观点，提炼共识、分歧与下一步建议。`,
+          prompt: parallelKind === 'role_work'
+            ? `请作为本群 #1 负责人（${lead.role_hint || '主控'}），汇总上面各位成员（${route.targets.map((id) => `@${id}`).join('、')}）的分工执行进展、产出的文件与下一步联调要点。`
+            : `请作为本群 #1 负责人（${lead.role_hint || '主控'}），综合上面各位成员（${route.targets.map((id) => `@${id}`).join('、')}）的观点，提炼共识、分歧与下一步建议。`,
           parentTaskId: roundState.rootTaskId,
           callerId: 'orchestrator',
           replyToMsgId: userMsg.room_msg_id,
@@ -603,7 +749,7 @@ export class RoomOrchestrator {
       return;
     }
 
-    // Single-target entry (default: room #1 lead, or single explicit @mention)
+    // Single-target entry (default: room #1 lead, focused/private agent, or single explicit @mention)
     const primaryAgentId = route.targets[0];
     const firstRes = await this.executeAgentTurn({
       room,
@@ -614,8 +760,33 @@ export class RoomOrchestrator {
       callerId: 'user',
       replyToMsgId: userMsg.room_msg_id,
       allowHandoffs: roundState.mode === 'collab',
-      allowFailover: room.auto_failover,
+      // In explicit 1-on-1 private chat, report errors directly instead of silently swapping in another agent
+      allowFailover: !roundState.isPrivateDirect && room.auto_failover,
     });
+
+    // If a private-chat agent delegated via <<CALL>> (e.g. Agy calling Codex), let that private agent relay the answer back to the user!
+    if (
+      roundState.isPrivateDirect &&
+      roundState.mode === 'collab' &&
+      !roundState.canceled &&
+      roundState.delegatedPeers.size > 0 &&
+      !roundState.usedMcpAsk &&
+      firstRes.finalSpeakerId !== primaryAgentId
+    ) {
+      await this.executeAgentTurn({
+        room,
+        roundState,
+        agentId: primaryAgentId,
+        prompt: `你刚才呼叫的协作成员（${[...roundState.delegatedPeers].map((x) => `@${x}`).join('、')}）已经回复了。请你作为当前与用户私聊的对接口，把对方的结论和关键信息整理转达给用户，无需再次呼叫其他成员。`,
+        parentTaskId: firstRes.taskId || roundState.rootTaskId,
+        callerId: 'orchestrator',
+        replyToMsgId: firstRes.roomMsgId || userMsg.room_msg_id,
+        allowHandoffs: false,
+        allowFailover: false,
+        isSynthesis: false,
+      });
+      return;
+    }
 
     // Auto-synthesis: if Lead (#1) delegated via <<CALL>> to peers (and didn't already synthesize inside MCP ask_agent),
     // let current room Lead wrap up with a concise final synthesis!
@@ -701,24 +872,35 @@ export class RoomOrchestrator {
 
     roundState.delegatedPeers.add(targetParticipant.agent_id);
 
-    // Extend the calling parent's timeout so parent never times out while waiting on delegated peer(s)
-    this.adapterManager.extendTaskTimeout(session.taskId, 140000);
+    // Keep parent alive continuously while delegated peer(s) work — prevents parent dying mid-handoff!
+    this.adapterManager.extendTaskTimeout(session.taskId, 360000);
+    const parentKeepalive = setInterval(() => {
+      if (!roundState.canceled) {
+        this.adapterManager.extendTaskTimeout(session.taskId, 360000);
+      }
+    }, 25000);
 
-    const res = await this.executeAgentTurn({
-      room,
-      roundState,
-      agentId: targetParticipant.agent_id,
-      prompt,
-      parentTaskId: session.taskId,
-      callerId: session.agentId,
-      replyToMsgId: null,
-      allowHandoffs: false, // Return directly back to MCP caller cleanly
-      allowFailover: room.auto_failover,
-      overrideTimeoutMs: 110000,
-    });
+    let res;
+    try {
+      res = await this.executeAgentTurn({
+        room,
+        roundState,
+        agentId: targetParticipant.agent_id,
+        prompt,
+        parentTaskId: session.taskId,
+        callerId: session.agentId,
+        replyToMsgId: null,
+        allowHandoffs: false, // Return directly back to MCP caller cleanly
+        // Inside a Project with fixed directory ownership, avoid blindly handing @codex's owned module task to another agent on timeout
+        allowFailover: !room.project_id && room.auto_failover,
+        overrideTimeoutMs: 600000,
+      });
+    } finally {
+      clearInterval(parentKeepalive);
+    }
 
     // Give parent ample budget to synthesize after peer replies
-    this.adapterManager.extendTaskTimeout(session.taskId, 120000);
+    this.adapterManager.extendTaskTimeout(session.taskId, 300000);
 
     if (!res.ok) {
       throw new Error(`Delegated call to @${targetParticipant.agent_id} failed: ${res.error}`);
@@ -749,11 +931,15 @@ export class RoomOrchestrator {
     return null;
   }
 
-  buildCollaborationPrompt({ room, roundState, agentCard, prompt, callerId, replyToMsgId = null, allowHandoffs, isSynthesis, isParallelPitch = false }) {
+  buildCollaborationPrompt({ room, roundState, agentCard, prompt, callerId, replyToMsgId = null, allowHandoffs, isSynthesis, isParallelPitch = false, parallelKind = 'pitch' }) {
     const enabledParticipants = room.participants.filter((p) => p.enabled);
     const me = enabledParticipants.find((p) => p.agent_id === agentCard.agent_id);
     const myRank = me?.priority_rank ?? 1;
     const myRole = me?.role_hint || '群成员';
+    const project = room.project_id && this.projectService ? this.projectService.getProject(room.project_id) : null;
+    const myProjRole = project?.roles?.find((r) => r.agent_id === agentCard.agent_id) || null;
+    const myEffectiveRole = myProjRole?.role_title || myRole;
+    const myOwnership = String(myProjRole?.ownership_paths || '').trim();
 
     const rosterNames = enabledParticipants
       .map((p) => `@${p.agent_id}(#${p.priority_rank} ${p.role_hint || '成员'})`)
@@ -770,7 +956,14 @@ export class RoomOrchestrator {
     const others = otherPeers
       .map((p) => `@${p.agent_id}(${p.role_hint || '成员'})`)
       .join('、');
-    const examplePeerId = otherPeers[0]?.agent_id || 'codex';
+    const teamGraph = this.analyzeTeamCollaborationGraph(room, project);
+    const meGraph = teamGraph.members.find((m) => m.agent_id === agentCard.agent_id) || null;
+    const peerReviewers = teamGraph.reviewers.filter((r) => r.agent_id !== agentCard.agent_id);
+    const primaryReviewer = peerReviewers[0] || null;
+    const peerOwners = teamGraph.directoryOwners.filter((d) => d.agent_id !== agentCard.agent_id);
+    const examplePeerId = (!meGraph?.is_pure_reviewer && primaryReviewer?.agent_id)
+      ? primaryReviewer.agent_id
+      : (otherPeers[0]?.agent_id || 'codex');
     const enabledIdsList = enabledParticipants.map((p) => `@${p.agent_id}`).join('、');
     const exampleRolesJson = JSON.stringify({
       roles: enabledParticipants.map((p, idx) => ({
@@ -787,28 +980,77 @@ export class RoomOrchestrator {
     const supportsNativeMcp = ['claude-cli', 'codex-cli', 'copilot-cli', 'dsh-cli'].includes(protocol);
     let collabHint = '';
 
-    if (isParallelPitch) {
-      collabHint = `用户本轮同时 @ 了多位成员并行征求各自观点/方案。请直接从你的视角（${myRole}）独立给出清晰、凝练的思路和建议，不要等待或代其他成员回答，也不要再呼叫别人。`;
-    } else if (callerId !== 'user' && callerId !== 'orchestrator') {
+    if (isParallelPitch && parallelKind === 'role_work') {
+      const postReviewNote = (!meGraph?.is_pure_reviewer && primaryReviewer)
+        ? `（你完成代码修改后，系统会自动汇总交棒给 @${primaryReviewer.agent_id} 评审，也可在末尾附 \`<<CALL @${primaryReviewer.agent_id}>>核验清单<</CALL>>\` 明确注明验收重点。）`
+        : '';
+      collabHint = `【并行分工推进模式】团队已完成岗位分工。用户本轮同时 @ 了多位成员并行推进项目，这不是「方案选型对比」——请严格按照你的【${myEffectiveRole}】职责${myOwnership ? `与负责目录（${myOwnership}）` : ''}，直接执行、交付或汇报你分内那部分任务；严禁越界修改他人负责目录，也无需替他人做方案对比。${postReviewNote}`;
+    } else if (isParallelPitch) {
+      collabHint = `用户本轮同时 @ 了多位成员并行征求各自观点/方案。请直接从你的视角（${myEffectiveRole}）独立给出清晰、凝练的思路和建议，不要等待或代其他成员回答，也不要再呼叫别人。`;
+    } else if (callerId !== 'user' && callerId !== 'orchestrator' && !allowHandoffs) {
       collabHint = [
         `你当前是被 @${callerId} 实时呼叫参与本轮协作的，对方正在等待你的结论汇总给用户。`,
         `高效协作纪律：如果是方案讨论、分工建议或代码审查，请直接阅读必要文件后快速给出精炼、直击要害的结论——严禁创建临时测试脚本、严禁启动浏览器或本地服务、不要在工作区遗留任何 .tmp/.log/测试垃圾文件；只有明确派给你编写或修改正式项目代码时才动文件。`,
+      ].join('\n');
+    } else if (callerId !== 'user' && callerId !== 'orchestrator' && allowHandoffs && remainingHops > 0) {
+      const callSyntax = supportsNativeMcp
+        ? `调用 MCP 工具 \`gateway_ask_agent\` 或在回复最末尾附 \`<<CALL @成员>>具体说明<</CALL>>\``
+        : `在回复最末尾附 \`<<CALL @成员>>具体说明<</CALL>>\``;
+      collabHint = [
+        `你当前是被 @${callerId} 完成阶段工作后自动交棒唤醒的，现在由你接棒直接向用户交付评审/衔接结果（剩余自动协同步数：${remainingHops}）。`,
+        `高效协作纪律：若只需验收/评审或已达成闭环，直接给出清晰结论并结束本轮；若发现阻断缺陷或需要其他目录负责人同步改动，可自觉通过 ${callSyntax} 交给对应负责人处理。`,
       ].join('\n');
     } else if (allowHandoffs && !isSynthesis && remainingHops > 0 && others) {
       if (supportsNativeMcp) {
         collabHint = [
           `同群可协作成员：${others}。`,
-          `协作技巧：① 当你打算拉其他成员讨论分工、联合评审或分工干活时，先简短输出 1 句话告诉用户你的安排（如“收到，我先并行拉 @${examplePeerId} 等成员对一下技术栈和分工”），再调用工具，避免用户干等看不到进度；② 同时咨询多位成员时，优先调用一次 \`gateway_ask_agents\` 并行询问（单人则用 \`gateway_ask_agent\`），不要串行一个个等；③ 当团队就岗位分工、目录归属或项目目标/技术栈/里程碑达成一致时，直接调用 \`gateway_set_team_roles\` 和 \`gateway_update_project_charter\` 写入项目章程持久化，确保后续开启新对话也不会遗忘；④ 也可以在回复末尾用 \`<<CALL @${examplePeerId}>>具体问题<</CALL>>\` 交棒。不需要协作时直接回答即可（剩余步数：${remainingHops}）。`,
+          `协作技巧：① 当你打算拉其他成员讨论分工、联合评审或分工干活时，先简短输出 1 句话告诉用户你的安排（如“收到，我先拉 @${examplePeerId} 一起评审/对齐”），再调用工具，避免用户干等看不到进度；② 同时咨询多位成员时，优先调用一次 \`gateway_ask_agents\` 并行询问（单人则用 \`gateway_ask_agent\`），不要串行一个个等；③ 当团队就岗位分工、目录归属或项目目标/技术栈/里程碑达成一致时，直接调用 \`gateway_set_team_roles\` 和 \`gateway_update_project_charter\` 写入项目章程持久化，确保后续开启新对话也不会遗忘；④ 也可以在回复末尾用 \`<<CALL @${examplePeerId}>>具体问题<</CALL>>\` 交棒（剩余步数：${remainingHops}）。`,
         ].join('\n');
       } else {
         collabHint = [
-          `需要同群其他成员（${others}）补充或把关时，可在回复末尾附 \`<<CALL @${examplePeerId}>>具体问题<</CALL>>\` 交棒；不需要就直接回答（剩余步数：${remainingHops}）。`,
+          `同群可协作成员：${others}。需要交棒其他成员评审、联调或把关时，直接在回复最末尾附 \`<<CALL @${examplePeerId}>>具体问题与交付清单<</CALL>>\` 即可立刻自动唤醒对方（系统会自动剥离标签并派发下一棒，剩余步数：${remainingHops}）。`,
           `若需要正式锁定团队分工或更新项目章程，可在回复末尾附 \`<<SET_ROLES>>${exampleRolesJson}<</SET_ROLES>>\` 或 \`<<UPDATE_CHARTER>>{"goal":"...","stack":"...","stage":"..."}<</UPDATE_CHARTER>>\`。`,
         ].join('\n');
       }
     }
 
-    const project = room.project_id && this.projectService ? this.projectService.getProject(room.project_id) : null;
+    // Autonomous closed-loop handoff discipline when concrete roles are already established!
+    let autoHandoffDiscipline = '';
+    if (teamGraph.hasStructuredDivision && roundState.mode === 'collab' && !isSynthesis && !isParallelPitch && allowHandoffs && remainingHops > 0 && otherPeers.length > 0) {
+      const invokeGuide = (targetId) => supportsNativeMcp
+        ? `直接调用 \`gateway_ask_agent(target_agent_id="${targetId}", ...)\` 或在回复最末尾附 \`<<CALL @${targetId}>>...<</CALL>>\``
+        : `直接在回复最末尾附 \`<<CALL @${targetId}>>...<</CALL>>\`（必须包含具体改动文件、自测命令与验收清单）`;
+      const rules = [];
+      if (!meGraph?.is_pure_reviewer && primaryReviewer) {
+        rules.push(
+          `1. **开发完成自觉交棒评审**：你每完成一项实质代码修改、功能交付、Bug 修复或里程碑子任务后，**严禁只写“等待 @${primaryReviewer.agent_id} 评审 / 请用户通知评审”就停下**——必须在本轮主动${invokeGuide(primaryReviewer.agent_id)}，自动唤醒评审官（@${primaryReviewer.agent_id} · ${primaryReviewer.role_title}）立即评审验收，无需用户手动催促！`
+        );
+      }
+      if (peerOwners.length > 0) {
+        const ownersList = peerOwners.map((d) => `@${d.agent_id}(${d.role_title} · 目录: ${d.ownership_paths})`).join('；');
+        rules.push(
+          `2. **跨目录自觉联动对接**：涉及他人负责的模块（${ownersList}）需要对齐接口、共享类型或协同改动时，直接主动呼叫对应目录负责人配合，不要让用户当传话筒。`
+        );
+      }
+      if (meGraph?.is_reviewer && teamGraph.implementers.length > 0) {
+        const devsList = teamGraph.implementers
+          .filter((d) => d.agent_id !== agentCard.agent_id)
+          .map((d) => `@${d.agent_id}(${d.role_title}${d.ownership_paths ? ` · ${d.ownership_paths}` : ''})`)
+          .join('；');
+        if (devsList) {
+          rules.push(
+            `3. **评审闭环纪律**：评审若发现阻断性 Bug、构建/类型报错或接口违约，可自觉呼叫对应负责人（${devsList}）给出精确修复清单；若评审通过或仅有非阻断优化建议，直接汇报清晰结论并更新里程碑为 \`in_review\` 结束本轮，**绝不再多余回传造成空转**。`
+          );
+        }
+      }
+      if (rules.length > 0) {
+        rules.push(
+          `- **防空转原则**：仅在完成实质代码/交付物、发现阻断问题或确有跨模块依赖时才自觉交棒；纯闲聊、只读问答或尚未改动代码时直接回复用户即可。`
+        );
+        autoHandoffDiscipline = `【分工闭环自觉交棒纪律（已定岗自动生效，剩余步数：${remainingHops}）】\n${rules.join('\n')}`;
+      }
+    }
+
     const charterBlock = project ? this.projectService.buildCharterPromptBlock(project) : '';
     const charterGaps = project ? this.projectService.getCharterGaps(project) : null;
 
@@ -831,18 +1073,24 @@ export class RoomOrchestrator {
     }
 
     let milestoneDisciplineHint = '';
-    if (project && !isParallelPitch) {
+    if (project && (!isParallelPitch || parallelKind === 'role_work')) {
       const msTool = supportsNativeMcp
         ? 'MCP 工具 `gateway_manage_milestones`（或回复末尾附 `<<MILESTONES>>{"action":"plan","items":[...]}<</MILESTONES>>`）'
         : '回复末尾附 `<<MILESTONES>>{"action":"plan","items":[{"phase":"M1","title":"...","owner_agent_id":"claude","acceptance_criteria":"...","status":"todo"}]}<</MILESTONES>>`';
       milestoneDisciplineHint = `【里程碑任务板闭环纪律】推进开发或拆解阶段计划时，用 ${msTool} 维护可验收任务清单；完成某项里程碑后务必填写验证证据（evidence），需要用户实机验收的标为 \`in_review\`，不要未经验证直接标 \`done\`。`;
     }
 
+    const privateDirectHint = (roundState.isPrivateDirect && callerId === 'user' && !isParallelPitch)
+      ? `【一对一私聊直达模式】用户当前正在直接私聊你（@${agentCard.agent_id}），请作为用户的唯一主对接人直接回复。同时，同项目/同群其他成员（${others || '无'}）依然随时可被你调用：当你需要请他们协助、确认接口边界，或用户请你给其他成员传话时，直接调用 MCP 工具 \`gateway_ask_agent\` / \`gateway_ask_agents\`（或附 \`<<CALL @成员>>...<</CALL>>\`）联系对方，再把对方结论清晰转达给用户。`
+      : '';
+
     const parts = [
       charterBlock,
+      privateDirectHint,
       `你是本机多 Agent 群聊「${room.title}」中的 @${agentCard.agent_id}，当前在本群分配的角色与地位是：【${myRole}】（第 #${myRank} 顺位）。同群分工：${rosterNames}；关联工作区：${room.workspace_dir || this.config.workspace_root}。你原本的本机 Skills、插件和 MCP 工具全部正常保留。`,
       `对话风格：像平常在桌面端和用户直接聊天一样自然、真诚、高效，并紧扣你当前担任的【${myRole}】视角发言。打招呼或闲聊轻松回一两句即可（绝不机械报到“在线”或硬推项目菜单）；有具体需求或任务时，直奔主题、清晰可执行，写完文件后简要告知生成的文件和打开方式。`,
       collabHint,
+      autoHandoffDiscipline,
       charterCommitHint,
       milestoneDisciplineHint,
     ].filter(Boolean);
@@ -911,6 +1159,7 @@ export class RoomOrchestrator {
     allowFailover = true,
     isSynthesis = false,
     isParallelPitch = false,
+    parallelKind = 'pitch',
     failedAgents = [],
     overrideTimeoutMs = null,
   }) {
@@ -942,6 +1191,7 @@ export class RoomOrchestrator {
       allowHandoffs,
       isSynthesis,
       isParallelPitch,
+      parallelKind,
     });
 
     // Create a genuine durable A2A task record in SQLite so DAG, trace, audit, and Web console stay unified!
@@ -1052,6 +1302,8 @@ export class RoomOrchestrator {
       partial_text: '',
       steps: [],
       all_steps: [],
+      activities: [],
+      thinking_preview: '',
       touched_files: new Set(),
       model_override: modelOverride,
       effort_level: effortLevel,
@@ -1081,6 +1333,8 @@ export class RoomOrchestrator {
         status_text: liveTurn.status_text,
         partial_text: liveTurn.partial_text,
         steps: liveTurn.steps,
+        activities: liveTurn.activities,
+        thinking_preview: liveTurn.thinking_preview,
         provider_name: liveTurn.provider_name,
         actual_model: liveTurn.actual_model,
         ttft_ms: liveTurn.ttft_ms,
@@ -1134,8 +1388,9 @@ export class RoomOrchestrator {
             actorId: agentId,
           });
         },
-        onStream: ({ delta, fullText, statusText, step, touchedFile, ttftMs, liveTokPerSec }) => {
+        onStream: ({ delta, fullText, statusText, step, activity, thinkingDelta, thinkingText, touchedFile, ttftMs, liveTokPerSec }) => {
           if (roundState.canceled || liveTurn.truncatedSaved) return;
+          const elapsedNow = Math.max(0, Date.now() - liveTurn.started_ms);
           if (typeof delta === 'string' && delta.length > 0) {
             liveTurn.partial_text += delta;
           } else if (typeof fullText === 'string') {
@@ -1144,13 +1399,47 @@ export class RoomOrchestrator {
           if (statusText) {
             liveTurn.status_text = statusText;
           }
+          const safeRedact = (val) => String(redactSecretsInText(String(val ?? '')).text ?? '');
+          if (typeof thinkingDelta === 'string' && thinkingDelta.length > 0) {
+            const safeDelta = safeRedact(thinkingDelta);
+            liveTurn.thinking_preview = (liveTurn.thinking_preview + safeDelta).slice(-1800);
+          } else if (typeof thinkingText === 'string' && thinkingText.trim().length > 0) {
+            liveTurn.thinking_preview = safeRedact(thinkingText.trim()).slice(-1800);
+          }
+          if (activity && activity.id) {
+            const cleanDetail = activity.detail !== undefined ? safeRedact(activity.detail).slice(0, 700) : undefined;
+            const cleanOutput = activity.output !== undefined ? safeRedact(activity.output).slice(0, 900) : undefined;
+            const existing = liveTurn.activities.find((a) => a.id === activity.id);
+            if (existing) {
+              if (activity.kind) existing.kind = activity.kind;
+              if (activity.title) existing.title = safeRedact(activity.title).slice(0, 140);
+              if (activity.status) existing.status = activity.status;
+              if (cleanDetail !== undefined && cleanDetail !== '') existing.detail = cleanDetail;
+              if (cleanOutput !== undefined && cleanOutput !== '') existing.output = cleanOutput;
+              if ((activity.status === 'done' || activity.status === 'error') && existing.done_ms === null) {
+                existing.done_ms = elapsedNow;
+              }
+            } else if (activity.title) {
+              liveTurn.activities.push({
+                id: String(activity.id),
+                kind: activity.kind || 'tool',
+                status: activity.status || 'running',
+                title: safeRedact(activity.title).slice(0, 140),
+                detail: cleanDetail || '',
+                output: cleanOutput || '',
+                at_ms: elapsedNow,
+                done_ms: (activity.status === 'done' || activity.status === 'error') ? elapsedNow : null,
+              });
+              if (liveTurn.activities.length > 40) liveTurn.activities.shift();
+            }
+          }
           if (Number.isFinite(ttftMs)) liveTurn.ttft_ms = ttftMs;
           if (Number.isFinite(liveTokPerSec)) liveTurn.live_tok_per_sec = liveTokPerSec;
           if (step && liveTurn.steps[liveTurn.steps.length - 1] !== step) {
             liveTurn.steps.push(step);
             if (liveTurn.steps.length > 16) liveTurn.steps.shift();
             if (liveTurn.all_steps.length < 40) {
-              liveTurn.all_steps.push({ text: step, at_ms: Math.max(0, Date.now() - liveTurn.started_ms) });
+              liveTurn.all_steps.push({ text: step, at_ms: elapsedNow });
             }
           }
           if (touchedFile) {
@@ -1176,6 +1465,8 @@ export class RoomOrchestrator {
               partial_text: visibleText,
               status_text: liveTurn.status_text,
               steps: liveTurn.steps,
+              activities: liveTurn.activities,
+              thinking_preview: liveTurn.thinking_preview,
               provider_name: liveTurn.provider_name,
               actual_model: liveTurn.actual_model,
               ttft_ms: liveTurn.ttft_ms,
@@ -1253,6 +1544,47 @@ export class RoomOrchestrator {
         }
       }
 
+      // Preserve any already-streamed partial reply & usage before reporting timeout/failure so user never loses work or spend tracking
+      const partialOnErr = String(result.partialReplyText || liveTurn.partial_text || '')
+        .replace(/<<CALL[\s\S]*$/i, '')
+        .trim();
+      const partialEnrichedUsage = result.partialUsage && this.providerPricingService
+        ? this.providerPricingService.enrichTurnUsage({
+            agentId,
+            modelOverride,
+            usage: result.partialUsage,
+            durationMs: result.durationMs ?? null,
+            ttftMs: liveTurn.ttft_ms ?? null,
+            timestamp: new Date(),
+          })
+        : (result.partialUsage || null);
+      if (partialOnErr.length > 0 && result.errorCode === 'TIMEOUT') {
+        this.roomService.appendRoomMessage({
+          roomId: room.room_id,
+          roundId: roundState.roundId,
+          traceId: roundState.traceId,
+          taskId,
+          senderType: 'agent',
+          senderId: agentId,
+          targetAgentId: callerId === 'user' ? null : callerId,
+          replyToMsgId,
+          kind: isSynthesis ? 'synthesis' : 'chat',
+          content: `${partialOnErr}\n\n*(本轮因超时中断，已保留已完成输出)*`,
+          traceMeta: {
+            steps: liveTurn.all_steps,
+            activities: liveTurn.activities.slice(0, 40),
+            touched_files: [...liveTurn.touched_files],
+            model_override: modelOverride,
+            effort_level: effortLevel,
+            permission_mode: permMode,
+            caller_id: callerId,
+            truncated: true,
+          },
+          usage: partialEnrichedUsage,
+          durationMs: result.durationMs ?? null,
+        });
+      }
+
       this.roomService.appendRoomMessage({
         roomId: room.room_id,
         roundId: roundState.roundId,
@@ -1262,6 +1594,7 @@ export class RoomOrchestrator {
         senderId: agentId,
         kind: 'error',
         content: `@${agentId} 执行失败：${result.message}`,
+        usage: partialOnErr.length === 0 ? partialEnrichedUsage : null,
         durationMs: result.durationMs,
       });
       return { ok: false, error: result.message, taskId, actualAgentId: agentId };
@@ -1329,6 +1662,7 @@ export class RoomOrchestrator {
 
     const traceMeta = {
       steps: liveTurn.all_steps,
+      activities: liveTurn.activities.slice(0, 40),
       touched_files: existingTouchedFiles,
       model_override: modelOverride,
       effort_level: effortLevel,
@@ -1344,6 +1678,7 @@ export class RoomOrchestrator {
       caller_id: callerId,
       hop: roundState.hopsUsed,
       is_parallel: Boolean(isParallelPitch),
+      parallel_kind: isParallelPitch ? parallelKind : null,
       truncated: false,
     };
 
@@ -1373,9 +1708,42 @@ export class RoomOrchestrator {
 
     let finalSpeakerId = agentId;
 
+    // Safety-net auto-review handoff: if an implementer modified workspace files and explicitly wrote
+    // "等待 @reviewer 评审/验收" in prose but forgot to append <<CALL @reviewer>>...<</CALL>>, trigger the handoff automatically!
+    const effectiveCalls = [...calls];
+    if (
+      allowHandoffs &&
+      !isSynthesis &&
+      effectiveCalls.length === 0 &&
+      !roundState.usedMcpAsk &&
+      !roundState.canceled &&
+      roundState.mode === 'collab' &&
+      existingTouchedFiles.length > 0 &&
+      roundState.hopsUsed < roundState.maxHops
+    ) {
+      const projForHandoff = liveRoom.project_id && this.projectService ? this.projectService.getProject(liveRoom.project_id) : null;
+      const teamGraph = this.analyzeTeamCollaborationGraph(liveRoom, projForHandoff);
+      const meNode = teamGraph.members.find((m) => m.agent_id === agentId);
+      const reviewer = teamGraph.reviewers.find((r) => r.agent_id !== agentId);
+      if (teamGraph.hasStructuredDivision && !meNode?.is_pure_reviewer && reviewer) {
+        const rvEsc = reviewer.agent_id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const mentionsReviewWait = new RegExp(
+          `(?:等待|待|请|交由|交给|提交给|提请|可由|需要)\\s*@?${rvEsc}\\b[^\\n]{0,24}(?:评审|审查|验收|把关|审核|复核|review)|@${rvEsc}\\b[^\\n]{0,24}(?:评审|审查|验收|把关|审核|复核|review)`,
+          'i'
+        ).test(cleanText || rawReply);
+        if (mentionsReviewWait) {
+          const filesStr = existingTouchedFiles.slice(0, 14).map((f) => path.win32.basename(f)).join(', ');
+          effectiveCalls.push({
+            targetAlias: reviewer.agent_id,
+            prompt: `@${agentId} 已完成本轮开发改动（涉及文件：${filesStr}），自动交棒请你按项目章程与目录边界进行评审把关并给出验收结论。`,
+          });
+        }
+      }
+    }
+
     // Execute any <<CALL @target>> handoff directives (respecting hop budget & cycle guard)
-    if (allowHandoffs && !isSynthesis && calls.length > 0 && !roundState.canceled) {
-      for (const call of calls.slice(0, 2)) {
+    if (allowHandoffs && !isSynthesis && effectiveCalls.length > 0 && !roundState.canceled) {
+      for (const call of effectiveCalls.slice(0, 2)) {
         if (roundState.canceled) break;
         const target = this.roomService.resolveParticipantByAlias(room, call.targetAlias);
         if (!target) {
@@ -1429,7 +1797,7 @@ export class RoomOrchestrator {
           callerId: agentId,
           replyToMsgId: postedMsg.room_msg_id,
           allowHandoffs: roundState.hopsUsed < roundState.maxHops,
-          allowFailover: room.auto_failover,
+          allowFailover: !room.project_id && room.auto_failover,
         });
         if (childRes.finalSpeakerId) {
           finalSpeakerId = childRes.finalSpeakerId;
@@ -1445,6 +1813,8 @@ export class RoomOrchestrator {
       roomMsgId: postedMsg.room_msg_id,
       replyText: cleanText || rawReply,
       artifactRefs,
+      touchedFiles: existingTouchedFiles,
+      deferredCalls: (!allowHandoffs && !isSynthesis) ? calls : [],
       durationMs: result.durationMs,
     };
   }

@@ -54,7 +54,7 @@ async function main() {
     // 1. Verify Migration 0005+0006+0007+0008, PRAGMAs, and FTS5 enabled
     const tel0 = gw.db.getTelemetry();
     assert.equal(tel0.fts5_enabled, true, 'FTS5 trigram table must be enabled');
-    assert.equal(tel0.latest_migration, '0009_project_milestones');
+    assert.equal(tel0.latest_migration, '0010_room_direct_target');
     assert.equal(tel0.journal_mode.toLowerCase(), 'wal');
 
     // Verify CSRF protection blocks cross-origin & tokenless browser mutations, allows valid token

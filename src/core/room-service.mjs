@@ -13,7 +13,7 @@ import { redactSecretsInText } from './logger.mjs';
  *  - "@all 各自评估下方案"         -> broadcast ['claude', 'codex', 'copilot']
  *  - "帮我看下并调用 @codex 审查"   -> priority_default ['claude']
  */
-export function parseMentions(text, participants) {
+export function parseMentions(text, participants, { preferredTarget = null } = {}) {
   const raw = String(text || '');
   // Supports multi-@ with spaces, commas, Chinese `、` / `，`, or `和`/`与`/`&`:
   // e.g. "@claude @codex 各自给个方案", "@codex、@agy 对比一下", "@产品经理 @程序员 讨论下"
@@ -62,6 +62,15 @@ export function parseMentions(text, participants) {
 
   if (matched.length > 0) {
     return { mode: 'explicit', targets: matched };
+  }
+
+  // Focus-mode / 1-on-1 private chat target (when user didn't type an explicit leading @)
+  if (preferredTarget) {
+    const cleanPref = String(preferredTarget).replace(/^@/, '').trim().toLowerCase();
+    const prefParticipant = enabled.find((p) => p.agent_id.toLowerCase() === cleanPref);
+    if (prefParticipant) {
+      return { mode: 'direct_focus', targets: [prefParticipant.agent_id] };
+    }
   }
 
   // Default: highest-priority enabled agent (dynamic #1 lead in this room)
@@ -283,13 +292,18 @@ export class RoomService {
     });
   }
 
-  createRoom({ title, description = '', defaultMode = 'collab', maxHops = 5, autoFailover = true, autoSynthesize = false, workspaceDir = null, projectId = null, participantIds = null }) {
+  createRoom({ title, description = '', defaultMode = 'collab', maxHops = 5, autoFailover = true, autoSynthesize = false, workspaceDir = null, projectId = null, directAgentId = null, participantIds = null }) {
     const roomId = newId('room');
     const ts = nowIso();
     const enabledAgents = this.registryService.listAgents({ enabledOnly: true });
     const chosen = Array.isArray(participantIds) && participantIds.length > 0
       ? enabledAgents.filter((a) => participantIds.includes(a.agent_id))
       : enabledAgents;
+
+    const rawDirect = directAgentId ? String(directAgentId).replace(/^@/, '').trim().toLowerCase() : null;
+    const cleanDirect = rawDirect && chosen.some((a) => a.agent_id.toLowerCase() === rawDirect)
+      ? chosen.find((a) => a.agent_id.toLowerCase() === rawDirect).agent_id
+      : null;
 
     // Inherit workspace & fixed team roles when creating a thread inside a Project!
     let projRow = null;
@@ -306,11 +320,11 @@ export class RoomService {
       this.db.prepare(`
         INSERT INTO rooms (
           room_id, title, description, default_mode, max_hops_per_round,
-          auto_failover, auto_synthesize, workspace_dir, project_id, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          auto_failover, auto_synthesize, workspace_dir, project_id, direct_agent_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         roomId,
-        String(title || '新建协作群聊').trim().slice(0, 120),
+        String(title || (cleanDirect ? `私聊 @${cleanDirect}` : '新建协作群聊')).trim().slice(0, 120),
         String(description || '').slice(0, 500),
         defaultMode === 'direct' ? 'direct' : 'collab',
         Math.min(12, Math.max(1, Number(maxHops) || 5)),
@@ -318,6 +332,7 @@ export class RoomService {
         autoSynthesize ? 1 : 0,
         workspaceDir || projRow?.workspace_dir || this.getDefaultWorkspace(),
         projRow ? projRow.project_id : null,
+        cleanDirect,
         ts,
         ts
       );
@@ -325,6 +340,8 @@ export class RoomService {
       for (const a of chosen) {
         const pr = projRolesById.get(a.agent_id);
         const defaultEn = a.card?.metadata?.default_room_enabled === false ? 0 : 1;
+        // Always ensure the 1-on-1 private target itself is enabled while keeping teammates enabled for cross-agent calling & relay!
+        const en = cleanDirect === a.agent_id ? 1 : (pr ? pr.enabled : defaultEn);
         this.db.prepare(`
           INSERT INTO room_participants (room_id, agent_id, priority_rank, enabled, role_hint, added_at)
           VALUES (?, ?, ?, ?, ?, ?)
@@ -332,7 +349,7 @@ export class RoomService {
           roomId,
           a.agent_id,
           pr ? pr.priority_rank : (a.card?.metadata?.priority_rank ?? 50),
-          pr ? pr.enabled : defaultEn,
+          en,
           pr ? (pr.role_title || a.card?.metadata?.group_role_hint || a.role) : (a.card?.metadata?.group_role_hint || a.role),
           ts
         );
@@ -422,6 +439,7 @@ export class RoomService {
       room_id: row.room_id,
       project_id: row.project_id || null,
       project_name: projectName,
+      direct_agent_id: row.direct_agent_id || null,
       title: row.title,
       description: row.description,
       default_mode: row.default_mode,
@@ -438,28 +456,44 @@ export class RoomService {
     };
   }
 
-  updateRoomSettings(roomId, { title, defaultMode, permissionMode, maxHops, autoFailover, autoSynthesize, workspaceDir }) {
+  updateRoomSettings(roomId, { title, defaultMode, permissionMode, maxHops, autoFailover, autoSynthesize, workspaceDir, directAgentId }) {
     const room = this.getRoom(roomId);
     if (!room) throw new Error(`Room not found: ${roomId}`);
     const ts = nowIso();
     const validPerm = ['review', 'auto', 'turbo'].includes(permissionMode)
       ? permissionMode
       : (room.permission_mode || 'auto');
-    this.db.prepare(`
-      UPDATE rooms
-      SET title = ?, default_mode = ?, permission_mode = ?, max_hops_per_round = ?, auto_failover = ?, auto_synthesize = ?, workspace_dir = ?, updated_at = ?
-      WHERE room_id = ?
-    `).run(
-      title !== undefined ? String(title).trim().slice(0, 120) : room.title,
-      defaultMode === 'direct' ? 'direct' : defaultMode === 'collab' ? 'collab' : room.default_mode,
-      validPerm,
-      maxHops !== undefined ? Math.min(12, Math.max(1, Number(maxHops) || 5)) : room.max_hops_per_round,
-      autoFailover !== undefined ? (autoFailover ? 1 : 0) : (room.auto_failover ? 1 : 0),
-      autoSynthesize !== undefined ? (autoSynthesize ? 1 : 0) : (room.auto_synthesize ? 1 : 0),
-      workspaceDir !== undefined && String(workspaceDir).trim() ? String(workspaceDir).trim() : room.workspace_dir,
-      ts,
-      roomId
-    );
+    let nextDirect = room.direct_agent_id || null;
+    if (directAgentId !== undefined) {
+      const cleaned = directAgentId ? String(directAgentId).replace(/^@/, '').trim().toLowerCase() : '';
+      if (!cleaned) {
+        nextDirect = null;
+      } else {
+        const hit = room.participants.find((p) => p.agent_id.toLowerCase() === cleaned);
+        nextDirect = hit ? hit.agent_id : null;
+      }
+    }
+    this.db.inTransaction(() => {
+      this.db.prepare(`
+        UPDATE rooms
+        SET title = ?, default_mode = ?, permission_mode = ?, max_hops_per_round = ?, auto_failover = ?, auto_synthesize = ?, workspace_dir = ?, direct_agent_id = ?, updated_at = ?
+        WHERE room_id = ?
+      `).run(
+        title !== undefined ? String(title).trim().slice(0, 120) : room.title,
+        defaultMode === 'direct' ? 'direct' : defaultMode === 'collab' ? 'collab' : room.default_mode,
+        validPerm,
+        maxHops !== undefined ? Math.min(12, Math.max(1, Number(maxHops) || 5)) : room.max_hops_per_round,
+        autoFailover !== undefined ? (autoFailover ? 1 : 0) : (room.auto_failover ? 1 : 0),
+        autoSynthesize !== undefined ? (autoSynthesize ? 1 : 0) : (room.auto_synthesize ? 1 : 0),
+        workspaceDir !== undefined && String(workspaceDir).trim() ? String(workspaceDir).trim() : room.workspace_dir,
+        nextDirect,
+        ts,
+        roomId
+      );
+      if (nextDirect) {
+        this.db.prepare('UPDATE room_participants SET enabled = 1 WHERE room_id = ? AND agent_id = ?').run(roomId, nextDirect);
+      }
+    });
     return this.getRoom(roomId);
   }
 

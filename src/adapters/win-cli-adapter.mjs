@@ -474,16 +474,25 @@ export class WinCliAdapter {
           .map((o) => o.item.text);
         replyText = agentMsgs.join('\n\n').trim();
       }
-      const turnDone = [...jsonLines].reverse().find((o) => o.type === 'turn.completed');
-      const usage = turnDone?.usage
-        ? {
-            input_tokens: turnDone.usage.input_tokens ?? 0,
-            cache_read_tokens: turnDone.usage.cached_input_tokens ?? 0,
-            cached_input_tokens: turnDone.usage.cached_input_tokens ?? 0,
-            output_tokens: turnDone.usage.output_tokens ?? 0,
-            input_token_semantics: 'openai',
-          }
-        : null;
+      const turnDoneLines = jsonLines.filter((o) => o.type === 'turn.completed' && o.usage);
+      let usage = null;
+      if (turnDoneLines.length > 0) {
+        let inSum = 0;
+        let cacheSum = 0;
+        let outSum = 0;
+        for (const td of turnDoneLines) {
+          inSum += Number(td.usage.input_tokens ?? 0);
+          cacheSum += Number(td.usage.cached_input_tokens ?? 0);
+          outSum += Number(td.usage.output_tokens ?? 0);
+        }
+        usage = {
+          input_tokens: inSum,
+          cache_read_tokens: cacheSum,
+          cached_input_tokens: cacheSum,
+          output_tokens: outSum,
+          input_token_semantics: 'openai',
+        };
+      }
 
       const lastCodexError = [...jsonLines].reverse().find(
         (o) => o.type === 'error' || o.type === 'turn.failed'
@@ -881,8 +890,11 @@ export class WinCliAdapter {
         return cancelKillPromise;
       };
 
-      const maxAllowedMs = Math.max(timeoutMs, agentCard.timeouts?.max_task_timeout_ms ?? 600000);
+      const isInteractiveCli = ['claude-cli', 'codex-cli', 'agy-cli', 'copilot-cli', 'dsh-cli'].includes(invocation.protocol);
+      const maxAllowedMs = Math.max(timeoutMs, agentCard.timeouts?.max_task_timeout_ms ?? (isInteractiveCli ? 1800000 : 600000));
+      const idleGrantMs = isInteractiveCli ? Math.min(360000, Math.max(timeoutMs, 300000)) : 0;
       let deadlineTs = startTs + timeoutMs;
+      let lastActivityTs = startTs;
       let timeoutTimer = null;
 
       const scheduleTimeoutCheck = () => {
@@ -896,18 +908,27 @@ export class WinCliAdapter {
             return;
           }
           timedOut = true;
-          await triggerStop(`timeout_${Math.round((Date.now() - startTs) / 1000)}s`);
+          const totalSec = Math.round((Date.now() - startTs) / 1000);
+          const idleSec = Math.round((Date.now() - lastActivityTs) / 1000);
+          await triggerStop(`timeout_${totalSec}s_idle_${idleSec}s`);
         }, remaining);
       };
 
       const extendDeadline = (extraMs) => {
         if (settled) return;
+        lastActivityTs = Date.now();
         const capTs = startTs + maxAllowedMs;
         const nextTs = Math.min(capTs, Math.max(deadlineTs, Date.now() + extraMs));
         if (nextTs > deadlineTs + 2000) {
           deadlineTs = nextTs;
           scheduleTimeoutCheck();
         }
+      };
+
+      const touchActivity = (extraMs = idleGrantMs) => {
+        if (!isInteractiveCli || settled) return;
+        lastActivityTs = Date.now();
+        if (extraMs > 0) extendDeadline(extraMs);
       };
 
       this.activeHandles.set(task.task_id, {
@@ -951,6 +972,8 @@ export class WinCliAdapter {
       let claudeHadToolUse = false;
       let claudeStreamedChars = 0;
       let claudeCurTool = null; // { name, inputJson }
+      const claudeStreamUsageByMsg = new Map();
+      let claudeStreamUsageSeq = 0;
       let streamedReplyText = '';
       let codexHadOutput = false;
       let codexNetErrCount = 0;
@@ -990,67 +1013,123 @@ export class WinCliAdapter {
         return parts.length <= 2 ? clean : parts.slice(-2).join('/');
       };
 
+      const clipTail = (txt, max = 900) => {
+        const s = String(txt ?? '').trim();
+        if (s.length <= max) return s;
+        return `…${s.slice(-(max - 1))}`;
+      };
+
+      const extractResultSnippet = (content, max = 900) => {
+        if (typeof content === 'string') return clipTail(content, max);
+        if (Array.isArray(content)) {
+          const joined = content
+            .map((c) => (typeof c === 'string' ? c : (c?.text || c?.content || '')))
+            .filter(Boolean)
+            .join('\n');
+          return clipTail(joined, max);
+        }
+        if (content && typeof content === 'object') {
+          return clipTail(content.text || content.output || content.stdout || JSON.stringify(content), max);
+        }
+        return '';
+      };
+
+      const summarizeArgsDetail = (obj, max = 700) => {
+        if (!obj || typeof obj !== 'object') return '';
+        const cmd = obj.command || obj.CommandLine || obj.cmd;
+        if (cmd) return clipTail(String(cmd), max);
+        const fp = obj.file_path || obj.path || obj.Path || obj.TargetFile || obj.AbsolutePath;
+        const pat = obj.pattern || obj.Query || obj.query;
+        if (pat && fp) return clipTail(`${pat}  @  ${fp}`, max);
+        if (pat) return clipTail(String(pat), max);
+        if (fp) return clipTail(String(fp), max);
+        if (obj.url || obj.Url) return clipTail(String(obj.url || obj.Url), max);
+        if (obj.prompt) return clipTail(String(obj.prompt), max);
+        try {
+          const s = JSON.stringify(obj);
+          return s === '{}' ? '' : clipTail(s, max);
+        } catch {
+          return '';
+        }
+      };
+
+      let activitySeq = 0;
+
       const describeClaudeTool = (rawName, inputObj) => {
         const name = String(rawName || '').replace(/^mcp__local_agent_gateway__/, '');
-        if (name === 'ToolSearch') return { status: '准备协作工具...', step: null, touchedFile: null };
+        if (name === 'ToolSearch') return { status: '准备协作工具...', step: null, kind: 'tool', detail: inputObj?.query || '', touchedFile: null };
         if (name === 'Write') {
           const fp = inputObj?.file_path || inputObj?.path;
           const label = fp ? `写入文件 ${shortPath(fp)}` : '写入文件';
-          return { status: `正在${label}...`, step: `✎ ${label}`, touchedFile: fp || null };
+          return { status: `正在${label}...`, step: `✎ ${label}`, kind: 'file', detail: fp || '', touchedFile: fp || null };
         }
         if (name === 'Edit' || name === 'MultiEdit') {
           const fp = inputObj?.file_path || inputObj?.path;
           const label = fp ? `编辑文件 ${shortPath(fp)}` : '编辑文件';
-          return { status: `正在${label}...`, step: `✎ ${label}`, touchedFile: fp || null };
+          return { status: `正在${label}...`, step: `✎ ${label}`, kind: 'file', detail: fp || '', touchedFile: fp || null };
         }
         if (name === 'Read') {
           const fp = inputObj?.file_path || inputObj?.path;
           const label = fp ? `读取文件 ${shortPath(fp)}` : '读取文件';
-          return { status: `正在${label}...`, step: `📖 ${label}`, touchedFile: null };
+          return { status: `正在${label}...`, step: `📖 ${label}`, kind: 'read', detail: fp || '', touchedFile: null };
+        }
+        if (name === 'Grep' || name === 'Glob') {
+          const pat = inputObj?.pattern || '';
+          const fp = inputObj?.path || '';
+          const label = pat ? `搜索 ${String(pat).slice(0, 36)}` : `检索工作区 (${name})`;
+          return { status: `正在${label}...`, step: `🔎 ${label}`, kind: 'search', detail: [pat && `模式: ${pat}`, fp && `目录: ${fp}`].filter(Boolean).join(' · '), touchedFile: null };
         }
         if (name === 'Bash') {
-          const cmd = String(inputObj?.command || '').replace(/\s+/g, ' ').trim().slice(0, 48);
+          const fullCmd = String(inputObj?.command || '').trim();
+          const cmd = fullCmd.replace(/\s+/g, ' ').slice(0, 56);
           const label = cmd ? `执行命令: ${cmd}` : '执行命令';
-          return { status: `正在${label}...`, step: `⌘ ${label}`, touchedFile: null };
+          return { status: `正在${label}...`, step: `⌘ ${label}`, kind: 'command', detail: fullCmd ? clipTail(fullCmd, 700) : '', touchedFile: null };
         }
         if (name === 'gateway_ask_agent') {
           const tgt = inputObj?.target_agent_id ? `@${inputObj.target_agent_id}` : '其他成员';
-          return { status: `正在呼叫 ${tgt} 协作...`, step: `⇄ 呼叫 ${tgt} 协作`, touchedFile: null };
+          return { status: `正在呼叫 ${tgt} 协作...`, step: `⇄ 呼叫 ${tgt} 协作`, kind: 'mcp', detail: inputObj?.prompt ? clipTail(inputObj.prompt, 500) : '', touchedFile: null };
         }
         if (name === 'gateway_ask_agents') {
           const tgts = Array.isArray(inputObj?.calls)
             ? inputObj.calls.map((c) => `@${c.target_agent_id}`).join('、')
             : '多位成员';
-          return { status: `正在并行呼叫 ${tgts}...`, step: `⇄ 并行呼叫 ${tgts}`, touchedFile: null };
+          const detail = Array.isArray(inputObj?.calls)
+            ? inputObj.calls.map((c) => `@${c.target_agent_id}: ${String(c.prompt || '').slice(0, 120)}`).join('\n')
+            : '';
+          return { status: `正在并行呼叫 ${tgts}...`, step: `⇄ 并行呼叫 ${tgts}`, kind: 'mcp', detail: clipTail(detail, 600), touchedFile: null };
         }
         if (name === 'gateway_set_team_roles') {
-          return { status: '正在写入团队分工与目录归属...', step: '📋 锁定团队分工与目录边界', touchedFile: null };
+          return { status: '正在写入团队分工与目录归属...', step: '📋 锁定团队分工与目录边界', kind: 'mcp', detail: summarizeArgsDetail(inputObj, 400), touchedFile: null };
         }
         if (name === 'gateway_update_project_charter') {
-          return { status: '正在更新项目章程（目标/技术栈/边界）...', step: '📌 更新项目章程契约', touchedFile: null };
+          return { status: '正在更新项目章程（目标/技术栈/边界）...', step: '📌 更新项目章程契约', kind: 'mcp', detail: summarizeArgsDetail(inputObj, 400), touchedFile: null };
         }
         if (name === 'gateway_manage_milestones') {
-          return { status: '正在更新项目里程碑任务板...', step: '☑ 更新里程碑任务板', touchedFile: null };
+          return { status: '正在更新项目里程碑任务板...', step: '☑ 更新里程碑任务板', kind: 'mcp', detail: summarizeArgsDetail(inputObj, 400), touchedFile: null };
         }
         if (name === 'Skill') {
           const sk = inputObj?.skill || inputObj?.name || '';
           const label = sk ? `调用原生 Skill /${sk}` : '调用原生 Skill';
-          return { status: `正在${label}...`, step: `★ ${label}`, touchedFile: null };
+          return { status: `正在${label}...`, step: `★ ${label}`, kind: 'skill', detail: summarizeArgsDetail(inputObj, 400), touchedFile: null };
         }
-        return { status: `正在调用 ${name}...`, step: `⚙ ${name}`, touchedFile: null };
+        return { status: `正在调用 ${name}...`, step: `⚙ ${name}`, kind: 'tool', detail: summarizeArgsDetail(inputObj, 500), touchedFile: null };
       };
 
       const describeAgyStep = (st) => {
         const s = String(st || '').toLowerCase();
-        if (s.includes('view') || s.includes('read') || s.includes('find') || s.includes('grep') || s.includes('list')) return '正在查看工作区文件...';
-        if (s.includes('write') || s.includes('replace') || s.includes('edit')) return '正在编写/修改文件...';
-        if (s.includes('command') || s.includes('run')) return '正在执行命令...';
-        if (s.includes('search') || s.includes('browser')) return '正在检索信息...';
-        return '正在思考与处理...';
+        if (s.includes('view') || s.includes('read') || s.includes('find') || s.includes('grep') || s.includes('list')) return { status: '正在查看工作区文件...', kind: 'read' };
+        if (s.includes('write') || s.includes('replace') || s.includes('edit')) return { status: '正在编写/修改文件...', kind: 'file' };
+        if (s.includes('command') || s.includes('run')) return { status: '正在执行命令...', kind: 'command' };
+        if (s.includes('search') || s.includes('browser')) return { status: '正在检索信息...', kind: 'search' };
+        return { status: '正在思考与处理...', kind: 'tool' };
       };
 
       child.stdout.on('data', (chunk) => {
         stdoutChunks.push(chunk);
+        // Any live stdout output from an interactive CLI proves the process is actively working
+        if (isInteractiveCli && chunk && chunk.length > 0) {
+          touchActivity();
+        }
         const text = decodeWindowsBytes(chunk, encoding);
         lineBuf += text;
         const lines = lineBuf.split(/\r?\n/);
@@ -1080,9 +1159,13 @@ export class WinCliAdapter {
                   onStream({ statusText: '正在思考...' });
                 } else if (bt === 'tool_use') {
                   claudeHadToolUse = true;
-                  claudeCurTool = { name: ev.content_block?.name || '工具', inputJson: '' };
+                  const tid = ev.content_block?.id || `cl_t_${++activitySeq}`;
+                  claudeCurTool = { id: tid, name: ev.content_block?.name || '工具', inputJson: '' };
                   const info = describeClaudeTool(claudeCurTool.name, null);
-                  onStream({ statusText: info.status });
+                  onStream({
+                    statusText: info.status,
+                    activity: info.step ? { id: tid, kind: info.kind, status: 'running', title: info.step, detail: '' } : null,
+                  });
                 } else if (bt === 'text' && claudeHadToolUse && claudeStreamedChars > 0) {
                   claudeHadToolUse = false;
                   onStream({ delta: '\n\n', statusText: '正在输出...' });
@@ -1094,19 +1177,53 @@ export class WinCliAdapter {
                   const speed = markFirstToken(ev.delta.text, false);
                   onStream({ delta: ev.delta.text, statusText: '正在输出...', ttftMs: speed.ttftMs, liveTokPerSec: speed.liveTokPerSec });
                 } else if (ev.delta.type === 'input_json_delta' && claudeCurTool && typeof ev.delta.partial_json === 'string') {
-                  if (claudeCurTool.inputJson.length < 4096) {
+                  if (claudeCurTool.inputJson.length < 8192) {
                     claudeCurTool.inputJson += ev.delta.partial_json;
                   }
                 } else if (ev.delta.type === 'thinking_delta') {
-                  const speed = markFirstToken(ev.delta.thinking || '', false);
-                  onStream({ statusText: '正在思考...', ttftMs: speed.ttftMs, liveTokPerSec: speed.liveTokPerSec });
+                  const thinkChunk = ev.delta.thinking || '';
+                  const speed = markFirstToken(thinkChunk, false);
+                  onStream({ statusText: '正在思考...', thinkingDelta: thinkChunk, ttftMs: speed.ttftMs, liveTokPerSec: speed.liveTokPerSec });
                 }
               } else if (ev.type === 'content_block_stop' && claudeCurTool) {
                 const toolObj = safeJsonParse(claudeCurTool.inputJson, null);
                 const info = describeClaudeTool(claudeCurTool.name, toolObj);
                 extendDeadline(120000);
-                onStream({ statusText: info.status, step: info.step, touchedFile: info.touchedFile });
+                onStream({
+                  statusText: info.status,
+                  step: info.step,
+                  touchedFile: info.touchedFile,
+                  activity: info.step
+                    ? { id: claudeCurTool.id, kind: info.kind, status: 'running', title: info.step, detail: info.detail || '' }
+                    : null,
+                });
                 claudeCurTool = null;
+              }
+            } else if (parsed.type === 'user' && Array.isArray(parsed.message?.content)) {
+              for (const blk of parsed.message.content) {
+                if (blk?.type === 'tool_result' && blk.tool_use_id) {
+                  onStream({
+                    activity: {
+                      id: blk.tool_use_id,
+                      status: blk.is_error ? 'error' : 'done',
+                      output: extractResultSnippet(blk.content, 900),
+                    },
+                  });
+                }
+              }
+            } else if (parsed.type === 'assistant' && parsed.message?.usage) {
+              const u = parsed.message.usage;
+              const mid = parsed.message.id || `__s_${++claudeStreamUsageSeq}`;
+              const cand = {
+                input_tokens: Number(u.input_tokens || 0),
+                cache_read_tokens: Number(u.cache_read_input_tokens || 0),
+                cache_creation_tokens: Number(u.cache_creation_input_tokens || 0),
+                output_tokens: Number(u.output_tokens || 0),
+                thinking_tokens: Number(u.output_tokens_details?.thinking_tokens || 0),
+              };
+              const prev = claudeStreamUsageByMsg.get(mid);
+              if (!prev || cand.output_tokens >= prev.output_tokens) {
+                claudeStreamUsageByMsg.set(mid, cand);
               }
             }
           } else if (invocation.protocol === 'agy-cli') {
@@ -1119,10 +1236,33 @@ export class WinCliAdapter {
                 extendDeadline(90000);
                 const speed = markFirstToken(su.text_delta, false);
                 onStream?.({ delta: su.text_delta, statusText: '正在输出...', ttftMs: speed.ttftMs, liveTokPerSec: speed.liveTokPerSec });
-              } else if (su.state === 'ACTIVE' && su.step_type && su.step_type !== 'user_input') {
-                const desc = describeAgyStep(su.tool_name || su.step_type);
-                const touched = su.file_path || su.path || su.arguments?.Path || su.arguments?.file_path || null;
-                onStream?.({ statusText: desc, step: desc.replace(/正在|\.\.\./g, ''), touchedFile: touched });
+              } else if (su.step_type === 'thinking' || typeof su.thinking_delta === 'string' || typeof su.thought === 'string') {
+                onStream?.({
+                  statusText: '正在深度思考...',
+                  thinkingDelta: typeof su.thinking_delta === 'string' ? su.thinking_delta : undefined,
+                  thinkingText: typeof su.thought === 'string' ? su.thought : undefined,
+                });
+              } else if (su.step_type && su.step_type !== 'user_input' && su.step_type !== 'agent_response') {
+                const toolName = su.tool_name || su.step_type;
+                const desc = describeAgyStep(toolName);
+                const touched = su.file_path || su.path || su.arguments?.Path || su.arguments?.TargetFile || su.arguments?.file_path || null;
+                const detail = summarizeArgsDetail(su.arguments, 700) || (touched || '');
+                const stUpper = String(su.state || '').toUpperCase();
+                const actStatus = /ERR|FAIL|DENI/.test(stUpper)
+                  ? 'error'
+                  : /DONE|COMPLET|SUCC|FINISH/.test(stUpper)
+                    ? 'done'
+                    : 'running';
+                const actId = String(su.id || su.step_id || (su.step_index !== undefined ? `agy_${su.step_index}` : `agy_${toolName}_${++activitySeq}`));
+                const cmdBit = su.arguments?.CommandLine ? `: ${String(su.arguments.CommandLine).replace(/\s+/g, ' ').slice(0, 48)}` : (touched ? ` ${shortPath(touched)}` : '');
+                const title = `${desc.kind === 'command' ? '⌘' : desc.kind === 'file' ? '✎' : desc.kind === 'read' ? '📖' : '⚙'} ${toolName}${cmdBit}`;
+                const output = extractResultSnippet(su.output || su.result || su.error, 800);
+                onStream?.({
+                  statusText: actStatus === 'running' ? desc.status : undefined,
+                  step: actStatus === 'running' ? title : null,
+                  touchedFile: touched,
+                  activity: { id: actId, kind: desc.kind, status: actStatus, title, detail, output },
+                });
               }
             }
           } else if (invocation.protocol === 'copilot-cli') {
@@ -1138,11 +1278,34 @@ export class WinCliAdapter {
               extendDeadline(90000);
               const speed = markFirstToken(parsed.data.content, true);
               onStream?.({ fullText: parsed.data.content, statusText: '正在输出...', ttftMs: speed.ttftMs, liveTokPerSec: speed.liveTokPerSec });
+            } else if (parsed.type === 'assistant.reasoning_delta' && typeof parsed.data?.deltaContent === 'string') {
+              onStream?.({ statusText: '正在推理思考...', thinkingDelta: parsed.data.deltaContent });
             } else if (parsed.type === 'tool.execution_start' || parsed.type === 'tool.call') {
               const tn = parsed.data?.toolName || parsed.toolName || parsed.name || '工具';
-              const fp = parsed.data?.arguments?.path || parsed.data?.arguments?.file_path || null;
+              const argsObj = parsed.data?.arguments || parsed.arguments || {};
+              const fp = argsObj?.path || argsObj?.file_path || null;
+              const cmd = argsObj?.command ? String(argsObj.command).replace(/\s+/g, ' ').slice(0, 52) : '';
+              const tid = parsed.data?.toolCallId || parsed.toolCallId || `cop_${++activitySeq}`;
+              const isCmd = /bash|shell|powershell|exec|run|terminal/i.test(tn) || Boolean(cmd);
+              const title = isCmd ? `⌘ ${tn}${cmd ? `: ${cmd}` : ''}` : `⚙ ${tn}${fp ? ` ${shortPath(fp)}` : ''}`;
               extendDeadline(120000);
-              onStream?.({ statusText: `正在调用 ${tn}...`, step: `⚙ ${tn}${fp ? ` ${shortPath(fp)}` : ''}`, touchedFile: fp });
+              onStream?.({
+                statusText: `正在调用 ${tn}...`,
+                step: title,
+                touchedFile: fp,
+                activity: { id: tid, kind: isCmd ? 'command' : 'tool', status: 'running', title, detail: summarizeArgsDetail(argsObj, 700) },
+              });
+            } else if (parsed.type === 'tool.execution_complete' || parsed.type === 'tool.result') {
+              const tid = parsed.data?.toolCallId || parsed.toolCallId;
+              if (tid) {
+                onStream?.({
+                  activity: {
+                    id: tid,
+                    status: parsed.data?.success === false || parsed.data?.error ? 'error' : 'done',
+                    output: extractResultSnippet(parsed.data?.result?.content || parsed.data?.output || parsed.data?.error, 800),
+                  },
+                });
+              }
             }
           } else if (invocation.protocol === 'dsh-cli') {
             if (parsed.type === 'session') {
@@ -1163,11 +1326,34 @@ export class WinCliAdapter {
               extendDeadline(90000);
               const speed = markFirstToken(parsed.text_delta, false);
               onStream?.({ delta: parsed.text_delta, statusText: '正在输出...', ttftMs: speed.ttftMs, liveTokPerSec: speed.liveTokPerSec });
+            } else if (typeof parsed.thinking_delta === 'string' || typeof parsed.reasoning_delta === 'string') {
+              onStream?.({ statusText: '正在思考...', thinkingDelta: parsed.thinking_delta || parsed.reasoning_delta });
             } else if (parsed.type === 'tool_start' || parsed.type === 'tool_call') {
               const tn = parsed.toolName || parsed.name || '工具';
-              const fp = parsed.args?.path || parsed.input?.path || parsed.input?.file_path || null;
+              const argsObj = parsed.args || parsed.input || {};
+              const fp = argsObj?.path || argsObj?.file_path || null;
+              const cmd = argsObj?.command ? String(argsObj.command).replace(/\s+/g, ' ').slice(0, 52) : '';
+              const tid = parsed.callId || parsed.id || `dsh_${++activitySeq}`;
+              const isCmd = /bash|shell|exec|cmd/i.test(tn) || Boolean(cmd);
+              const title = isCmd ? `⌘ ${tn}${cmd ? `: ${cmd}` : ''}` : `⚙ ${tn}${fp ? ` ${shortPath(fp)}` : ''}`;
               extendDeadline(120000);
-              onStream?.({ statusText: `正在调用 ${tn}...`, step: `⚙ ${tn}${fp ? ` ${shortPath(fp)}` : ''}`, touchedFile: fp });
+              onStream?.({
+                statusText: `正在调用 ${tn}...`,
+                step: title,
+                touchedFile: fp,
+                activity: { id: tid, kind: isCmd ? 'command' : 'tool', status: 'running', title, detail: summarizeArgsDetail(argsObj, 700) },
+              });
+            } else if (parsed.type === 'tool_end' || parsed.type === 'tool_result') {
+              const tid = parsed.callId || parsed.id;
+              if (tid) {
+                onStream?.({
+                  activity: {
+                    id: tid,
+                    status: parsed.isError || parsed.error ? 'error' : 'done',
+                    output: extractResultSnippet(parsed.result || parsed.output || parsed.error, 800),
+                  },
+                });
+              }
             }
           } else if (invocation.protocol === 'codex-cli') {
             if (parsed.type === 'thread.started') {
@@ -1188,26 +1374,67 @@ export class WinCliAdapter {
             } else if (parsed.type === 'item.started' || parsed.type === 'item.updated' || parsed.type === 'item.completed') {
               codexHadOutput = true;
               const it = parsed.item;
+              const itId = it?.id || `cx_${it?.type || 'it'}_${++activitySeq}`;
               if (it?.type === 'reasoning') {
-                onStream?.({ statusText: '正在推理分析...' });
-              } else if (it?.type === 'command_execution') {
-                const cmd = String(it.command || '').replace(/\s+/g, ' ').trim().slice(0, 48);
-                const label = cmd ? `执行命令: ${cmd}` : '执行命令';
                 onStream?.({
-                  statusText: `正在${label}...`,
+                  statusText: '正在推理分析...',
+                  thinkingText: typeof it.text === 'string' && it.text.trim() ? it.text : undefined,
+                });
+              } else if (it?.type === 'command_execution') {
+                const fullCmd = String(it.command || '').trim();
+                const cmd = fullCmd.replace(/\s+/g, ' ').slice(0, 56);
+                const label = cmd ? `执行命令: ${cmd}` : '执行命令';
+                const done = parsed.type === 'item.completed';
+                const isErr = done && Number.isFinite(it.exit_code) && it.exit_code !== 0;
+                const exitTag = done && Number.isFinite(it.exit_code) ? ` [exit ${it.exit_code}]` : '';
+                onStream?.({
+                  statusText: done ? `命令完成: ${cmd || 'command'}` : `正在${label}...`,
                   step: parsed.type === 'item.started' ? `⌘ ${label}` : null,
+                  activity: {
+                    id: itId,
+                    kind: 'command',
+                    status: isErr ? 'error' : (done ? 'done' : 'running'),
+                    title: `⌘ ${label}${exitTag}`,
+                    detail: fullCmd ? clipTail(fullCmd, 700) : '',
+                    output: it.aggregated_output ? clipTail(it.aggregated_output, 900) : undefined,
+                  },
                 });
               } else if (it?.type === 'file_change') {
-                const fp = it.path || it.file_path || it.changes?.[0]?.path || '';
+                const changes = Array.isArray(it.changes) ? it.changes : [];
+                const fp = it.path || it.file_path || changes[0]?.path || '';
                 const label = fp ? `修改文件 ${shortPath(fp)}` : '修改文件';
+                const detail = changes.length > 0
+                  ? changes.map((c) => `${c.kind || 'edit'} ${c.path || ''}`).join('\n')
+                  : fp;
+                const done = parsed.type === 'item.completed';
                 onStream?.({
-                  statusText: `正在${label}...`,
-                  step: parsed.type === 'item.completed' ? `✎ ${label}` : null,
+                  statusText: done ? `已完成${label}` : `正在${label}...`,
+                  step: done ? `✎ ${label}` : null,
                   touchedFile: fp || null,
+                  activity: {
+                    id: itId,
+                    kind: 'file',
+                    status: done ? 'done' : 'running',
+                    title: `✎ ${label}`,
+                    detail: clipTail(detail, 700),
+                  },
                 });
               } else if (it?.type === 'mcp_tool_call') {
                 const tn = String(it.tool || it.name || 'MCP');
-                onStream?.({ statusText: `正在调用 ${tn}...`, step: parsed.type === 'item.started' ? `⇄ 调用 ${tn}` : null });
+                const done = parsed.type === 'item.completed';
+                const isErr = done && Boolean(it.error);
+                onStream?.({
+                  statusText: done ? `完成调用 ${tn}` : `正在调用 ${tn}...`,
+                  step: parsed.type === 'item.started' ? `⇄ 调用 ${tn}` : null,
+                  activity: {
+                    id: itId,
+                    kind: 'mcp',
+                    status: isErr ? 'error' : (done ? 'done' : 'running'),
+                    title: `⇄ 调用 ${tn}`,
+                    detail: summarizeArgsDetail(it.arguments || it.input, 700),
+                    output: extractResultSnippet(it.result || it.error, 800),
+                  },
+                });
               } else if (it?.type === 'agent_message' && typeof it.text === 'string' && it.text.length > 0) {
                 extendDeadline(90000);
                 const speed = markFirstToken(it.text, true);
@@ -1223,6 +1450,9 @@ export class WinCliAdapter {
 
       child.stderr.on('data', (chunk) => {
         stderrChunks.push(chunk);
+        if (isInteractiveCli && chunk && chunk.length > 0) {
+          touchActivity();
+        }
       });
 
       child.on('error', (err) => {
@@ -1259,12 +1489,41 @@ export class WinCliAdapter {
         }
 
         if (timedOut) {
+          const totalSec = Math.round(durationMs / 1000);
+          const idleSec = Math.round((Date.now() - lastActivityTs) / 1000);
+          const hitCap = durationMs >= maxAllowedMs - 2000;
+          const partialTail = String(streamedReplyText || '').trim();
+          const detailMsg = isInteractiveCli
+            ? (hitCap
+                ? `CLI 执行达到最长上限 ${Math.round(maxAllowedMs / 60000)} 分钟（累计 ${totalSec}s）已自动终止`
+                : `CLI 连续 ${idleSec}s 无新输出/事件（总耗时 ${totalSec}s），判定静默超时并已终止进程树`)
+            : `CLI process timed out after ${timeoutMs}ms and process tree was terminated`;
+          let partialUsage = null;
+          if (claudeStreamUsageByMsg.size > 0) {
+            let inS = 0, crS = 0, cwS = 0, outS = 0, thS = 0;
+            for (const u of claudeStreamUsageByMsg.values()) {
+              inS += u.input_tokens; crS += u.cache_read_tokens; cwS += u.cache_creation_tokens;
+              outS += u.output_tokens; thS += u.thinking_tokens;
+            }
+            if (inS || crS || cwS || outS || thS) {
+              partialUsage = {
+                input_tokens: inS,
+                cache_read_tokens: crS,
+                cache_creation_tokens: cwS,
+                output_tokens: outS,
+                thinking_tokens: thS,
+                input_token_semantics: 'anthropic',
+              };
+            }
+          }
           resolve({
             outcome: 'failed',
             errorCode: 'TIMEOUT',
             category: 'timeout',
             retryable: true,
-            message: `CLI process timed out after ${timeoutMs}ms and process tree was terminated`,
+            message: partialTail ? `${detailMsg}（已保留截断前部分输出）` : detailMsg,
+            partialReplyText: partialTail || null,
+            partialUsage,
             exitCode,
             durationMs,
             stdoutText,

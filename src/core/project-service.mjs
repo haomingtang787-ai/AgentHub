@@ -398,9 +398,10 @@ export class ProjectService {
    * Automatically inherits Project workspace, Charter, and Team Roles; optionally distills
    * a handoff note from the previous thread into Project Charter decisions.
    */
-  createProjectThread(projectId, { title = '', sourceRoomId = null, handoffSummary = '', defaultMode = 'collab' } = {}) {
+  createProjectThread(projectId, { title = '', sourceRoomId = null, handoffSummary = '', defaultMode = 'collab', directAgentId = null } = {}) {
     const proj = this.getProject(projectId);
     if (!proj) throw Object.assign(new Error(`Project not found: ${projectId}`), { status: 404 });
+    const cleanDirect = directAgentId ? String(directAgentId).trim().toLowerCase() : null;
 
     let distilled = String(handoffSummary || '').trim();
     let prevTitle = '';
@@ -425,12 +426,16 @@ export class ProjectService {
     }
 
     const nextIdx = (proj.room_count || 0) + 1;
-    const threadTitle = String(title || (prevTitle ? `接力 #${nextIdx} · ${proj.charter.stage || '继续推进'}` : `对话 #${nextIdx}`)).trim().slice(0, 100);
+    const defaultTitle = cleanDirect
+      ? `私聊 @${cleanDirect} · ${proj.charter.stage || `#${nextIdx}`}`
+      : (prevTitle ? `接力 #${nextIdx} · ${proj.charter.stage || '继续推进'}` : `对话 #${nextIdx}`);
+    const threadTitle = String(title || defaultTitle).trim().slice(0, 100);
     const room = this.roomService.createRoom({
       title: threadTitle,
       workspaceDir: proj.workspace_dir,
       projectId,
       defaultMode,
+      directAgentId: cleanDirect,
       autoSynthesize: false,
     });
 
@@ -445,6 +450,10 @@ export class ProjectService {
       .map((m) => `[${m.phase || `#${m.seq_no}`}] ${m.title}${m.owner_agent_id ? ` (@${m.owner_agent_id})` : ''}`)
       .join('；');
 
+    const headerLine = cleanDirect
+      ? `已开启项目「**${refreshedProj.name}**」下与 **@${cleanDirect}** 的一对一私聊（直接发消息默认仅由 @${cleanDirect} 响应，自动继承项目章程与分工；需要时 @${cleanDirect} 依然可以后台呼叫其他成员协作并向你传话）：`
+      : `已开启项目「**${refreshedProj.name}**」下的全新干净对话（上下文已重置，自动继承项目章程、固定分工与未完成里程碑）：`;
+
     this.roomService.appendRoomMessage({
       roomId: room.room_id,
       roundId: 'rnd_project_init',
@@ -452,7 +461,7 @@ export class ProjectService {
       senderId: 'project_hub',
       kind: 'chat',
       content: [
-        `已开启项目「**${refreshedProj.name}**」下的全新干净对话（上下文已重置，自动继承项目章程、固定分工与未完成里程碑）：`,
+        headerLine,
         refreshedProj.charter.stage ? `- **当前阶段**：${refreshedProj.charter.stage}` : '',
         refreshedProj.charter.goal ? `- **项目目标**：${refreshedProj.charter.goal}` : '',
         roleSummary ? `- **固定分工**：${roleSummary}` : '',

@@ -54,6 +54,10 @@ export class McpHttpServer {
         });
       });
 
+      // Disable Node's default 5-min requestTimeout so long-running cross-agent MCP `gateway_ask_agent` calls never drop prematurely
+      this.server.requestTimeout = 0;
+      this.server.headersTimeout = 60000;
+      this.server.keepAliveTimeout = 65000;
       this.server.on('error', reject);
       this.server.listen(this.config.bind.mcp_http_port, '127.0.0.1', () => {
         this.logger.info(`Local MCP HTTP server listening on http://127.0.0.1:${this.config.bind.mcp_http_port}/mcp`);

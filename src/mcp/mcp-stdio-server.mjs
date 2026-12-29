@@ -29,7 +29,7 @@ function postJsonRpc(line) {
           'Content-Length': body.length,
           'X-LAG-Task-Token': taskToken,
         },
-        timeout: 240000,
+        timeout: 1800000,
       },
       (res) => {
         const chunks = [];

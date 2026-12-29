@@ -66,7 +66,7 @@
         }
       ],
       "auth": { "type": "none", "credential_ref": null, "header_name": null },
-      "timeouts": { "default_task_timeout_ms": 240000, "max_task_timeout_ms": 600000, "heartbeat_interval_ms": 15000, "heartbeat_miss_limit": 4 },
+      "timeouts": { "default_task_timeout_ms": 600000, "max_task_timeout_ms": 1800000, "heartbeat_interval_ms": 15000, "heartbeat_miss_limit": 4 },
       "concurrency": { "max_concurrent_tasks": 2, "queue_policy": "wait", "rate_limit_per_min": 20 },
       "path_policy": {
         "allowed_read_paths": ["auto"],
@@ -157,7 +157,7 @@
         }
       ],
       "auth": { "type": "none", "credential_ref": null, "header_name": null },
-      "timeouts": { "default_task_timeout_ms": 240000, "max_task_timeout_ms": 600000, "heartbeat_interval_ms": 15000, "heartbeat_miss_limit": 4 },
+      "timeouts": { "default_task_timeout_ms": 600000, "max_task_timeout_ms": 1800000, "heartbeat_interval_ms": 15000, "heartbeat_miss_limit": 4 },
       "concurrency": { "max_concurrent_tasks": 2, "queue_policy": "wait", "rate_limit_per_min": 20 },
       "path_policy": {
         "allowed_read_paths": ["auto"],
@@ -248,7 +248,7 @@
         }
       ],
       "auth": { "type": "none", "credential_ref": null, "header_name": null },
-      "timeouts": { "default_task_timeout_ms": 240000, "max_task_timeout_ms": 600000, "heartbeat_interval_ms": 15000, "heartbeat_miss_limit": 4 },
+      "timeouts": { "default_task_timeout_ms": 600000, "max_task_timeout_ms": 1800000, "heartbeat_interval_ms": 15000, "heartbeat_miss_limit": 4 },
       "concurrency": { "max_concurrent_tasks": 2, "queue_policy": "wait", "rate_limit_per_min": 20 },
       "path_policy": {
         "allowed_read_paths": ["auto"],
@@ -339,7 +339,7 @@
         }
       ],
       "auth": { "type": "none", "credential_ref": null, "header_name": null },
-      "timeouts": { "default_task_timeout_ms": 240000, "max_task_timeout_ms": 600000, "heartbeat_interval_ms": 15000, "heartbeat_miss_limit": 4 },
+      "timeouts": { "default_task_timeout_ms": 600000, "max_task_timeout_ms": 1800000, "heartbeat_interval_ms": 15000, "heartbeat_miss_limit": 4 },
       "concurrency": { "max_concurrent_tasks": 2, "queue_policy": "wait", "rate_limit_per_min": 20 },
       "path_policy": {
         "allowed_read_paths": ["auto"],
@@ -432,7 +432,7 @@
         }
       ],
       "auth": { "type": "none", "credential_ref": null, "header_name": null },
-      "timeouts": { "default_task_timeout_ms": 240000, "max_task_timeout_ms": 600000, "heartbeat_interval_ms": 15000, "heartbeat_miss_limit": 4 },
+      "timeouts": { "default_task_timeout_ms": 600000, "max_task_timeout_ms": 1800000, "heartbeat_interval_ms": 15000, "heartbeat_miss_limit": 4 },
       "concurrency": { "max_concurrent_tasks": 2, "queue_policy": "wait", "rate_limit_per_min": 20 },
       "path_policy": {
         "allowed_read_paths": ["auto"],

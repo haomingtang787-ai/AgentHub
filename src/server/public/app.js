@@ -21,6 +21,7 @@ const state = {
   systemFontsLoaded: false,
   projects: [],
   collapsedProjects: new Set(),
+  newDmProjectId: null,
   activeCharterProjectId: null,
   activeCharterTab: 'charter',
   charterRolesDraft: [],
@@ -60,6 +61,9 @@ const state = {
   compareActiveTab: new Map(), // roundId -> room_msg_id
   chatLayout: localStorage.getItem(`${LS_PREFIX}chat_layout`) === 'split3' ? 'split3' : 'stream', // 'stream' | 'split3'
   chatFocusAgent: 'all', // 'all' | 'claude' | 'codex' | 'agy'
+  chatAutoFollow: true,
+  split3AutoFollow: new Map(), // agentId -> boolean
+  expandedLiveTraces: new Set(), // task_id -> expanded live activity drawer
   collapsedMsgs: new Set(),
   lastEventId: 0,
   events: [],
@@ -743,17 +747,28 @@ async function loadRooms() {
 
 function renderConvItemHtml(r, compact = false) {
   const members = r.participants.filter((p) => p.enabled).map((p) => `@${p.agent_id}`).join(' · ');
+  const dmId = r.direct_agent_id || null;
+  const dmMk = dmId ? modelKey(dmId) : '';
+  const dmBadge = dmId
+    ? `<span class="conv-dm-badge dm-${dmMk}" title="1对1 专属私聊（支持后台跨端呼叫与传话）">私聊</span>`
+    : '';
+  const subTxt = dmId
+    ? `私聊 @${dmId} · ${r.message_count || 0} 条`
+    : (compact ? `${r.message_count || 0} 条消息` : `${members || '无启用成员'}${r.message_count ? ` · ${r.message_count} 条` : ''}`);
   return `
     <div class="conv-item ${r.room_id === state.currentRoomId ? 'active' : ''}" data-select-room="${esc(r.room_id)}">
       <div class="conv-body">
         <div class="conv-title-row">
-          <span class="conv-title" title="${esc(r.title)}">${esc(r.title)}</span>
+          <div style="display:flex;align-items:center;gap:5px;min-width:0;flex:1;">
+            ${dmBadge}
+            <span class="conv-title" title="${esc(r.title)}">${esc(r.title)}</span>
+          </div>
           <div class="conv-actions">
             <button type="button" class="conv-act-btn" title="重命名会话" data-rename-room="${esc(r.room_id)}">✎</button>
             ${r.room_id !== 'room_default' ? `<button type="button" class="conv-act-btn del" title="删除会话" data-delete-room="${esc(r.room_id)}">×</button>` : ''}
           </div>
         </div>
-        <div class="conv-sub">${compact ? `${r.message_count || 0} 条消息` : `${esc(members || '无启用成员')}${r.message_count ? ` · ${r.message_count} 条` : ''}`}</div>
+        <div class="conv-sub">${esc(subTxt)}</div>
       </div>
     </div>
   `;
@@ -790,7 +805,8 @@ function renderRoomsList() {
           </div>
           <div class="proj-head-acts">
             <button type="button" class="proj-act-pill" data-open-charter="${esc(p.project_id)}" title="查看/编辑项目章程与固定分工">章程</button>
-            <button type="button" class="proj-act-pill" data-new-proj-thread="${esc(p.project_id)}" title="在此项目下新建干净对话（继承章程与分工）">+</button>
+            <button type="button" class="proj-act-pill dm" data-new-proj-dm="${esc(p.project_id)}" title="在此项目下新建 1对1 私聊（共享章程与分工，支持后台呼叫其他成员传话）">私聊</button>
+            <button type="button" class="proj-act-pill" data-new-proj-thread="${esc(p.project_id)}" title="在此项目下新建干净群聊（继承章程与分工）">+</button>
           </div>
         </div>
         <div class="proj-threads ${isCollapsed ? 'collapsed' : ''}">
@@ -812,6 +828,8 @@ async function selectRoom(roomId) {
   saveCurrentDraft();
   state.currentRoomId = roomId;
   state.chatFocusAgent = 'all';
+  state.chatAutoFollow = true;
+  state.split3AutoFollow.clear();
   state.lastRenderSig = '';
   state.attachments = [];
   renderComposerAttachments();
@@ -942,6 +960,7 @@ async function loadCurrentRoom({ forceRender = false, prependBefore = null } = {
 
   $('load-more-wrap')?.classList.toggle('hidden', !state.hasMoreMessages);
   syncMentionToolbar();
+  syncComposerDirectMode();
   syncRuntimeControlPills();
   syncRunningControls();
   renderInlineApprovals();
@@ -1244,25 +1263,54 @@ function roleTagHtml(mk, kind, agentId = null) {
 /* ---------------- Persistent Collapsible Execution Trace + Inline Approvals + Parallel Compare View ---------------- */
 const msgStore = new Map();
 
+function renderActivityRowsHtml(activities) {
+  return activities.map((a) => {
+    const st = a.status || 'done';
+    const ico = st === 'running'
+      ? '<span class="spinner" style="width:10px;height:10px;border-width:1.6px;"></span>'
+      : st === 'error'
+        ? '<span class="act-status-ico error">✕</span>'
+        : '<span class="act-status-ico done">✓</span>';
+    const atSec = Number.isFinite(a.at_ms) ? `+${(a.at_ms / 1000).toFixed(1)}s` : '';
+    const durSec = Number.isFinite(a.done_ms) && Number.isFinite(a.at_ms)
+      ? ` (${Math.max(0.1, (a.done_ms - a.at_ms) / 1000).toFixed(1)}s)`
+      : (st === 'running' ? ' · 执行中' : '');
+    return `
+      <div class="act-row st-${esc(st)}">
+        <div class="act-row-head">
+          <div class="act-row-title">${ico}<span>${esc(a.title || '工具调用')}</span></div>
+          <span class="act-row-time">${esc(`${atSec}${durSec}`)}</span>
+        </div>
+        ${a.detail ? `<pre class="act-detail">${esc(a.detail)}</pre>` : ''}
+        ${a.output ? `<pre class="act-output">${esc(a.output)}</pre>` : ''}
+      </div>
+    `;
+  }).join('');
+}
+
 function renderExecutionTraceHtml(m) {
   const tm = m.trace_meta;
+  const activities = Array.isArray(tm?.activities) ? tm.activities : [];
   const steps = Array.isArray(tm?.steps) ? tm.steps : [];
   const touched = Array.isArray(tm?.touched_files) ? tm.touched_files : [];
   const dur = m.duration_ms ? `${(m.duration_ms / 1000).toFixed(1)}s` : '';
-  if (steps.length === 0 && touched.length === 0 && !tm?.model_override && !tm?.truncated) return '';
+  const stepCnt = activities.length > 0 ? activities.length : steps.length;
+  if (stepCnt === 0 && touched.length === 0 && !tm?.model_override && !tm?.truncated) return '';
 
   const summaryBits = [
     tm?.truncated ? '已截断' : '已完成',
-    steps.length > 0 ? `${steps.length} 个步骤` : '',
+    stepCnt > 0 ? `${stepCnt} 个工具/命令步骤` : '',
     touched.length > 0 ? `涉及 ${touched.length} 个文件` : '',
     dur,
   ].filter(Boolean);
 
-  const stepsHtml = steps.map((s) => {
-    const txt = typeof s === 'string' ? s : s.text;
-    const sec = typeof s === 'object' && Number.isFinite(s.at_ms) ? `${(s.at_ms / 1000).toFixed(1)}s` : '';
-    return `<div class="trace-step-row"><span><span class="trace-ok-dot">✓</span> ${esc(txt)}</span>${sec ? `<span class="trace-step-time">${esc(sec)}</span>` : ''}</div>`;
-  }).join('');
+  const stepsHtml = activities.length > 0
+    ? renderActivityRowsHtml(activities)
+    : steps.map((s) => {
+        const txt = typeof s === 'string' ? s : s.text;
+        const sec = typeof s === 'object' && Number.isFinite(s.at_ms) ? `${(s.at_ms / 1000).toFixed(1)}s` : '';
+        return `<div class="trace-step-row"><span><span class="trace-ok-dot">✓</span> ${esc(txt)}</span>${sec ? `<span class="trace-step-time">${esc(sec)}</span>` : ''}</div>`;
+      }).join('');
 
   const metaPills = [
     tm?.provider_name ? `API: ${tm.provider_name}` : '',
@@ -1342,10 +1390,25 @@ function renderTurnFooterHtml(m) {
   if (tps) parts.push(`<span class="foot-speed">⚡ ${tps} tok/s</span>`);
   if (u?.ttft_ms) parts.push(`<span>首字 ${(u.ttft_ms / 1000).toFixed(2)}s</span>`);
 
-  // Tokens + Cache read
+  // Tokens + Cache read + Cache hit rate
   if (u && (u.input_tokens || u.output_tokens || u.cache_read_tokens)) {
-    const cachePart = u.cache_read_tokens > 0 ? ` (缓存 ${formatTokNum(u.cache_read_tokens)})` : '';
-    parts.push(`<span>${formatTokNum(u.input_tokens)} in${cachePart} / ${formatTokNum(outTok)} out</span>`);
+    const freshIn = Number(u.input_tokens || 0);
+    const cacheRead = Number(u.cache_read_tokens ?? u.cached_input_tokens ?? 0);
+    const cacheWrite = Number(u.cache_creation_tokens || 0);
+    const totalIn = freshIn + cacheRead + cacheWrite;
+    let cachePart = '';
+    let tokenTip = '';
+    if (cacheRead > 0 && totalIn > 0) {
+      const hitPct = (cacheRead / totalIn) * 100;
+      const hitStr = hitPct >= 99.95 ? '100%' : `${hitPct.toFixed(1)}%`;
+      const hitCls = hitPct >= 70 ? 'hi' : (hitPct >= 30 ? 'mid' : 'lo');
+      cachePart = ` (缓存 ${formatTokNum(cacheRead)} · <span class="foot-cache-hit ${hitCls}">命中 ${hitStr}</span>)`;
+      tokenTip = `总输入 ${formatTokNum(totalIn)} = 新输入 ${formatTokNum(freshIn)} + 缓存读取 ${formatTokNum(cacheRead)}${cacheWrite > 0 ? ` + 缓存写入 ${formatTokNum(cacheWrite)}` : ''} · 缓存命中率 ${hitStr}`;
+    } else if (freshIn > 0) {
+      cachePart = ' <span class="foot-cache-hit lo">(缓存 0%)</span>';
+      tokenTip = `总输入 ${formatTokNum(totalIn)}（本轮未命中缓存）`;
+    }
+    parts.push(`<span${tokenTip ? ` title="${esc(tokenTip)}"` : ''}>${formatTokNum(freshIn)} in${cachePart} / ${formatTokNum(outTok)} out</span>`);
   }
 
   // Real model cost + DeepSeek Peak/Off-Peak tier awareness
@@ -1396,7 +1459,7 @@ function renderTurnFooterHtml(m) {
   return parts.length > 0 ? `<div class="turn-foot">${parts.join('<span>·</span>')}</div>` : '';
 }
 
-function renderAgentMessageBody(m, { compactCompare = false } = {}) {
+function renderAgentMessageBody(m, { compactCompare = false, isRoleWork = false } = {}) {
   const mk = modelKey(m.sender_id);
   const time = (m.created_at || '').slice(11, 19);
   const footHtml = renderTurnFooterHtml(m);
@@ -1430,7 +1493,9 @@ function renderAgentMessageBody(m, { compactCompare = false } = {}) {
         ${renderMessageArtifactsHtml(m)}
         <div class="compare-card-foot">
           ${footHtml || '<span></span>'}
-          <button type="button" class="hdr-pill-btn" data-adopt-msg="${esc(m.room_msg_id)}">采纳此方案继续</button>
+          ${isRoleWork
+            ? `<button type="button" class="hdr-pill-btn" data-followup-msg="${esc(m.room_msg_id)}">继续跟进 @${esc(m.sender_id)}</button>`
+            : `<button type="button" class="hdr-pill-btn" data-adopt-msg="${esc(m.room_msg_id)}">采纳此方案继续</button>`}
         </div>
       </div>
     `;
@@ -1554,6 +1619,7 @@ function setChatLayout(layout) {
   }
   localStorage.setItem(`${LS_PREFIX}chat_layout`, state.chatLayout);
   state.lastRenderSig = '';
+  syncComposerDirectMode();
   renderMessages();
   renderLiveTurns();
 }
@@ -1566,8 +1632,86 @@ function setChatFocusAgent(agentId) {
     localStorage.setItem(`${LS_PREFIX}chat_layout`, 'stream');
   }
   state.lastRenderSig = '';
+  syncComposerDirectMode();
   renderMessages();
   renderLiveTurns();
+}
+
+const DEFAULT_CHAT_PLACEHOLDER = '输入问题、粘贴截图 (Ctrl+V)、拖入文件夹/文件、输入 @ 引用成员/文件夹/文件或 / 调用技能…';
+
+function getEffectiveDirectTarget() {
+  if (state.chatLayout === 'stream' && state.chatFocusAgent && state.chatFocusAgent !== 'all') {
+    return state.chatFocusAgent;
+  }
+  return state.room?.direct_agent_id || null;
+}
+
+function syncComposerDirectMode() {
+  const roomDm = state.room?.direct_agent_id || null;
+  const hdrPill = $('hdr-direct-pill');
+  if (hdrPill) {
+    if (roomDm) {
+      const mk = modelKey(roomDm);
+      hdrPill.className = `hdr-direct-pill dm-${mk}`;
+      hdrPill.textContent = `🔒 私聊 @${roomDm} · 可跨端传话`;
+    } else {
+      hdrPill.className = 'hdr-direct-pill hidden';
+    }
+  }
+
+  const target = getEffectiveDirectTarget();
+  const isDedicatedDm = Boolean(roomDm && target === roomDm && (state.chatFocusAgent === 'all' || state.chatFocusAgent === roomDm));
+  const input = $('chat-input');
+  const { tokens } = parseLeadingInputMentions(input?.value || '');
+  const banner = $('direct-target-banner');
+  const bannerText = $('direct-banner-text');
+  const spawnBtn = $('btn-direct-spawn-thread');
+  const exitBtn = $('btn-direct-exit');
+
+  if (banner && bannerText) {
+    if (target) {
+      const mk = modelKey(target);
+      if (tokens.length > 0) {
+        banner.className = 'direct-target-banner is-override';
+        bannerText.textContent = `本次将优先发给 ${tokens.map((x) => `@${x}`).join(' ')}（清空开头 @ 即恢复直达私聊 @${target}）`;
+      } else if (isDedicatedDm) {
+        banner.className = `direct-target-banner dm-${mk}`;
+        bannerText.textContent = `专属私聊 → @${target}（无需手打 @ · 需要时 TA 仍会自动呼叫其他成员并传话）`;
+      } else {
+        banner.className = `direct-target-banner dm-${mk}`;
+        bannerText.textContent = `单人视图默认私聊 → @${target}（无需手打 @ · TA 仍可调用其他成员并传话）`;
+      }
+      if (spawnBtn) {
+        const showSpawn = !isDedicatedDm;
+        spawnBtn.classList.toggle('hidden', !showSpawn);
+        if (showSpawn) spawnBtn.textContent = `开 @${target} 独立私聊`;
+      }
+      if (exitBtn) {
+        exitBtn.textContent = isDedicatedDm ? '转为群聊' : '切回群聊';
+        exitBtn.title = isDedicatedDm ? '将当前私聊会话转换为多 Agent 协作群聊' : '切回全部群聊视图与默认发送';
+      }
+    } else {
+      banner.className = 'direct-target-banner hidden';
+    }
+  }
+
+  const defBtn = $('btn-mention-default');
+  if (defBtn) {
+    if (target) {
+      defBtn.textContent = `私聊 @${target}`;
+      defBtn.title = `当前默认直达私聊 @${target}（无需手打 @；TA 仍可呼叫其他成员并传话）`;
+    } else {
+      const leadAgent = state.room?.participants?.find((p) => p.enabled);
+      defBtn.textContent = leadAgent ? `默认 (#1 @${leadAgent.agent_id})` : '默认';
+      defBtn.title = '不指定 @，默认由本群 #1 负责人响应';
+    }
+  }
+
+  if (input) {
+    input.placeholder = target
+      ? `私聊 @${target}（直接发送即可，无需手打 @；TA 需要时会自动呼叫其他成员并传话，输入 @其他人 可临时覆盖）…`
+      : DEFAULT_CHAT_PLACEHOLDER;
+  }
 }
 
 function renderChatViewBar() {
@@ -1620,23 +1764,76 @@ function renderChatViewBar() {
   const sumEl = $('chat-view-summary');
   if (sumEl) {
     if (state.chatLayout === 'split3') {
-      sumEl.textContent = '三栏并排对比中 · 点击任意栏「只看TA」可单独校验分工成果';
+      sumEl.textContent = '多栏并排对比中 · 点击任意栏「只看TA」可进入单人私聊与成果校验';
     } else if (state.chatFocusAgent !== 'all') {
       const cnt = counts.get(state.chatFocusAgent) || 0;
-      sumEl.textContent = `单 Agent 成果视图：@${state.chatFocusAgent}（${cnt} 条回复）`;
+      sumEl.textContent = `私聊 & 成果视图：@${state.chatFocusAgent}（${cnt} 条回复 · 默认直发给 TA）`;
+    } else if (state.room?.direct_agent_id) {
+      sumEl.textContent = `专属 1对1 私聊：@${state.room.direct_agent_id}（支持跨端呼叫与传话）`;
     } else {
       sumEl.textContent = totalAgentReplies > 0 ? `共 ${totalAgentReplies} 条成员回复` : '';
     }
   }
 }
 
+function buildLiveTraceSummary(t) {
+  const acts = Array.isArray(t.activities) ? t.activities : [];
+  const steps = Array.isArray(t.steps) ? t.steps : [];
+  const running = acts.filter((a) => a.status === 'running');
+  const doneCnt = acts.filter((a) => a.status === 'done' || a.status === 'error').length;
+  const latest = running[running.length - 1] || acts[acts.length - 1];
+  const headline = latest
+    ? latest.title
+    : (steps.length > 0 ? steps[steps.length - 1] : (t.thinking_preview ? '正在思考中…' : (t.status_text || '等待工具或输出…')));
+  const badges = [];
+  if (running.length > 0) badges.push(`<span class="live-trace-running-pill">进行中 ${running.length}</span>`);
+  if (doneCnt > 0) badges.push(`<span>已完成 ${doneCnt}</span>`);
+  else if (steps.length > 0 && acts.length === 0) badges.push(`<span>${steps.length} 步</span>`);
+  const isOpen = state.expandedLiveTraces.has(t.task_id);
+  badges.push(`<span>${isOpen ? '收起' : '点击展开'}</span>`);
+  return { headline, badgesHtml: badges.join(''), hasRunning: running.length > 0 };
+}
+
+function buildLiveTraceBodyHtml(t) {
+  const acts = Array.isArray(t.activities) ? t.activities : [];
+  const steps = Array.isArray(t.steps) ? t.steps : [];
+  const blocks = [];
+  if (acts.length > 0) {
+    blocks.push(renderActivityRowsHtml(acts));
+  } else if (steps.length > 0) {
+    blocks.push(steps.map((s) => `<div class="trace-step-row"><span><span class="trace-ok-dot">✓</span> ${esc(s)}</span></div>`).join(''));
+  }
+  if (t.thinking_preview) {
+    blocks.push(`
+      <div class="act-thinking">
+        <div class="act-thinking-head">💭 实时思考过程</div>
+        <div class="act-thinking-text">${esc(t.thinking_preview)}</div>
+      </div>
+    `);
+  }
+  if (blocks.length === 0) {
+    blocks.push(`<div class="muted" style="font-size:11.5px;">已连接 @${esc(t.agent_id)}（${esc(t.status_text || '正在思考...')}），模型调用命令、读写文件或输出思考过程后会实时展示在这里。</div>`);
+  }
+  return blocks.join('');
+}
+
 function renderSingleLiveTurnCard(t) {
   const mk = modelKey(t.agent_id);
   const hasText = Boolean(t.partial_text && t.partial_text.length > 0);
-  const steps = Array.isArray(t.steps) ? t.steps : [];
-  const stepsHtml = steps.length > 0
-    ? `<div class="stream-steps" data-live-steps="${esc(t.task_id)}">${steps.map((s) => `<span class="stream-step-item"><span class="step-ok">✓</span>${esc(s)}</span>`).join('')}</div>`
-    : `<div class="stream-steps hidden" data-live-steps="${esc(t.task_id)}"></div>`;
+  const isOpen = state.expandedLiveTraces.has(t.task_id);
+  const traceSum = buildLiveTraceSummary(t);
+  const traceHtml = `
+    <div class="live-trace-box ${isOpen ? 'open' : ''}" data-live-trace-box="${esc(t.task_id)}">
+      <button type="button" class="live-trace-toggle" data-toggle-live-trace="${esc(t.task_id)}" title="点击展开/收起实时调用的命令、工具参数与思考过程">
+        <span class="live-trace-toggle-left">
+          <span class="live-trace-chev">▸</span>
+          <span class="live-trace-headline" data-live-trace-headline="${esc(t.task_id)}">${esc(traceSum.headline)}</span>
+        </span>
+        <span class="live-trace-badges" data-live-trace-badges="${esc(t.task_id)}">${traceSum.badgesHtml}</span>
+      </button>
+      <div class="live-trace-body" data-live-trace-body="${esc(t.task_id)}">${buildLiveTraceBodyHtml(t)}</div>
+    </div>
+  `;
   const inner = hasText
     ? `<div class="stream-text" data-live-text="${esc(t.task_id)}">${renderRichText(t.partial_text)}<span class="stream-cursor"></span></div>`
     : `<div class="stream-text" data-live-text="${esc(t.task_id)}"><div class="typing-dots"><span></span><span></span><span></span></div></div>`;
@@ -1658,7 +1855,7 @@ function renderSingleLiveTurnCard(t) {
             </span>
             <button type="button" class="btn-cut-inline" data-stop-room="true">■ 停止</button>
           </div>
-          ${stepsHtml}
+          ${traceHtml}
           ${inner}
         </div>
       </div>
@@ -1757,10 +1954,21 @@ function renderSplit3Messages(el, timeline, container) {
     `;
   }).join('');
 
+  const prevColScrollTops = new Map();
+  el.querySelectorAll('.split3-col-body[data-split3-scroll]').forEach((colBody) => {
+    prevColScrollTops.set(colBody.dataset.split3Scroll, colBody.scrollTop);
+  });
+
   const gridColsCls = agents.length >= 5 ? 'cols-5' : (agents.length === 4 ? 'cols-4' : '');
   el.innerHTML = `<div class="split3-grid ${gridColsCls}">${colsHtml}</div>`;
   el.querySelectorAll('.split3-col-body').forEach((colBody) => {
-    colBody.scrollTop = colBody.scrollHeight;
+    const aid = colBody.dataset.split3Scroll;
+    const follow = state.split3AutoFollow.get(aid) !== false;
+    if (follow) {
+      colBody.scrollTop = colBody.scrollHeight;
+    } else if (prevColScrollTops.has(aid)) {
+      colBody.scrollTop = prevColScrollTops.get(aid);
+    }
   });
   updateScrollBottomBtn();
 }
@@ -1773,12 +1981,15 @@ function renderFocusedAgentMessages(el, timeline, container, nearBottom) {
   const mk = modelKey(aid);
   const info = getAgentProjectRole(aid);
 
-  // Collect rounds where this agent replied, is live-generating, or was directly mentioned
+  // Collect rounds where this agent replied, was directly targeted, is live-generating, or called teammates to relay answers
   const activeRoundsForAgent = new Set();
+  const relayedPeerRounds = new Set();
   const touchedFilesSet = new Set();
   let replyCount = 0;
   for (const m of state.messages) {
-    if (m.sender_type === 'agent' && m.sender_id === aid) {
+    if (m.sender_type === 'user' && m.target_agent_id === aid && m.round_id) {
+      activeRoundsForAgent.add(m.round_id);
+    } else if (m.sender_type === 'agent' && m.sender_id === aid) {
       if (m.round_id) activeRoundsForAgent.add(m.round_id);
       if (m.kind === 'chat' || m.kind === 'synthesis' || m.kind === 'error') replyCount += 1;
       for (const f of (m.trace_meta?.touched_files || [])) {
@@ -1786,10 +1997,14 @@ function renderFocusedAgentMessages(el, timeline, container, nearBottom) {
       }
     } else if (m.kind === 'handoff' && (m.sender_id === aid || m.target_agent_id === aid) && m.round_id) {
       activeRoundsForAgent.add(m.round_id);
+      if (m.sender_id === aid) relayedPeerRounds.add(m.round_id);
+    } else if (m.sender_type === 'agent' && m.sender_id !== aid && (m.target_agent_id === aid || m.trace_meta?.caller_id === aid) && m.round_id) {
+      activeRoundsForAgent.add(m.round_id);
+      relayedPeerRounds.add(m.round_id);
     }
   }
   for (const lt of state.liveTurns.values()) {
-    if (lt.room_id === state.currentRoomId && lt.agent_id === aid && lt.round_id) {
+    if (lt.room_id === state.currentRoomId && (lt.agent_id === aid || lt.caller_id === aid) && lt.round_id) {
       activeRoundsForAgent.add(lt.round_id);
     }
   }
@@ -1798,6 +2013,7 @@ function renderFocusedAgentMessages(el, timeline, container, nearBottom) {
   const filesHtml = touchedList.length > 0
     ? `<div class="focus-agent-files">${touchedList.slice(0, 10).map((f) => `<span class="trace-file-chip" data-open-file="${esc(f)}" title="点击打开文件：${esc(f)}">✎ ${esc(f.split(/[\\/]/).slice(-2).join('/'))}</span>`).join('')}</div>`
     : '';
+  const alreadyDedicatedDm = state.room?.direct_agent_id === aid;
 
   const bannerHtml = `
     <div class="focus-agent-banner">
@@ -1805,19 +2021,20 @@ function renderFocusedAgentMessages(el, timeline, container, nearBottom) {
         <div class="turn-avatar av-${mk}" style="width:32px;height:32px;">${avatarGlyph(mk)}</div>
         <div class="focus-agent-meta">
           <div class="focus-agent-title">
-            <span>按分工校验成果：</span>
+            <span>私聊 & 成果校验：</span>
             <span class="who-${mk}">@${esc(aid)}</span>
             <span class="role-badge">#${info.rank} ${esc(info.title)}</span>
             ${info.ownership ? `<span class="sb-pill" title="项目章程负责目录">目录: ${esc(info.ownership)}</span>` : ''}
           </div>
           <div class="focus-agent-sub">
-            共 ${replyCount} 条回复 · 触达 ${touchedList.length} 个文件${info.responsibilities ? ` · 职责：${esc(info.responsibilities)}` : ''}
+            共 ${replyCount} 条回复 · 触达 ${touchedList.length} 个文件 · 下方直接发送将自动私聊 @${esc(aid)}（TA 仍可后台呼叫其他成员并传话）${info.responsibilities ? ` · 职责：${esc(info.responsibilities)}` : ''}
           </div>
           ${filesHtml}
         </div>
       </div>
       <div class="focus-agent-actions">
-        <button type="button" class="btn-secondary" style="height:28px;font-size:11.5px;" data-chat-layout="split3">三栏对比</button>
+        ${alreadyDedicatedDm ? '' : `<button type="button" class="btn-primary-flat" style="height:28px;font-size:11.5px;" data-spawn-dm-agent="${esc(aid)}" title="新开一个独立的 1对1 私聊线程，与群聊并行共存">新建 @${esc(aid)} 独立私聊</button>`}
+        <button type="button" class="btn-secondary" style="height:28px;font-size:11.5px;" data-chat-layout="split3">多栏对比</button>
         <button type="button" class="btn-secondary" style="height:28px;font-size:11.5px;" data-focus-agent="all">返回全部</button>
       </div>
     </div>
@@ -1829,7 +2046,7 @@ function renderFocusedAgentMessages(el, timeline, container, nearBottom) {
   for (const m of state.messages) {
     const time = (m.created_at || '').slice(11, 19);
     if (m.sender_type === 'user') {
-      if (!activeRoundsForAgent.has(m.round_id) && !mentionRe.test(m.content || '')) continue;
+      if (!activeRoundsForAgent.has(m.round_id) && m.target_agent_id !== aid && !mentionRe.test(m.content || '')) continue;
       shownAny = true;
       const atts = m.trace_meta?.attachments || [];
       const attsHtml = atts.length > 0
@@ -1864,32 +2081,80 @@ function renderFocusedAgentMessages(el, timeline, container, nearBottom) {
       } else {
         blocks.push(renderAgentMessageBody(m));
       }
+    } else if (
+      m.sender_type === 'agent' &&
+      m.sender_id !== aid &&
+      m.round_id &&
+      relayedPeerRounds.has(m.round_id) &&
+      (m.target_agent_id === aid || m.trace_meta?.caller_id === aid)
+    ) {
+      shownAny = true;
+      blocks.push(`
+        <div class="relayed-peer-wrap">
+          <div class="relayed-peer-tag">↳ 被 @${esc(aid)} 后台呼叫协答（结论已同步回传）</div>
+          ${renderAgentMessageBody(m)}
+        </div>
+      `);
     }
   }
 
-  const hasLive = [...state.liveTurns.values()].some((t) => t.room_id === state.currentRoomId && t.agent_id === aid);
+  const hasLive = [...state.liveTurns.values()].some((t) => t.room_id === state.currentRoomId && (t.agent_id === aid || t.caller_id === aid));
   if (!shownAny && !hasLive) {
     blocks.push(`
       <div class="split3-empty" style="padding:48px 16px;">
-        <div>当前对话里还没有 <strong>@${esc(aid)}</strong> 的回复记录</div>
+        <div>当前对话里还没有 <strong>@${esc(aid)}</strong> 的回复记录（下方直接发消息即可私聊 TA）</div>
         <div style="display:flex;gap:8px;margin-top:4px;">
-          <button type="button" class="btn-primary-flat" data-quick-ask-agent="${esc(aid)}">向 @${esc(aid)} 提问</button>
+          ${alreadyDedicatedDm ? '' : `<button type="button" class="btn-primary-flat" data-spawn-dm-agent="${esc(aid)}">新建 @${esc(aid)} 独立私聊</button>`}
           <button type="button" class="btn-secondary" data-focus-agent="all">返回全部对话</button>
         </div>
       </div>
     `);
   }
 
+  const savedScrollTop = timeline ? timeline.scrollTop : 0;
   el.innerHTML = blocks.join('');
-  if (nearBottom) timeline.scrollTop = timeline.scrollHeight;
-  updateScrollBottomBtn();
+  if (state.chatAutoFollow) scrollTimelineToBottom(false);
+  else {
+    if (timeline) timeline.scrollTop = savedScrollTop;
+    updateScrollBottomBtn();
+  }
+}
+
+function hasAssignedRolesInCurrentRoom() {
+  const genericRoleRe = /^(?:#\d+\s*)?(?:待协商|待定|默认|主控|主控优先|主力协作|可选协作|协作|群成员|成员|orchestrator|worker|assistant)$/i;
+  const isConcrete = (t) => {
+    const clean = String(t || '').split(/[·\-—（(]/)[0].replace(/#\d+/g, '').trim();
+    return clean.length >= 2 && !genericRoleRe.test(clean);
+  };
+  if (state.room?.project_id) {
+    const proj = (state.projects || []).find((p) => p.project_id === state.room.project_id);
+    const roles = (proj?.roles || []).filter((r) => r.enabled);
+    if (roles.some((r) => String(r.ownership_paths || '').trim().length > 0)) return true;
+    if (roles.filter((r) => isConcrete(r.role_title)).length >= 2) return true;
+  }
+  const parts = (state.room?.participants || []).filter((p) => p.enabled);
+  return parts.filter((p) => isConcrete(p.role_hint)).length >= 2;
+}
+
+function isRoleWorkParallelGroup(group) {
+  if (group.some((g) => g.trace_meta?.parallel_kind === 'role_work')) return true;
+  if (group.some((g) => g.trace_meta?.parallel_kind === 'pitch')) return false;
+  // Historical fallback for rounds created before parallel_kind was stored:
+  // If this room/project already has assigned roles and the prompt isn't asking to compare competing plans, treat as role_work!
+  if (!hasAssignedRolesInCurrentRoom()) return false;
+  const roundId = group[0]?.round_id;
+  const userMsg = roundId ? state.messages.find((x) => x.round_id === roundId && x.sender_type === 'user') : null;
+  const txt = String(userMsg?.content || '');
+  if (/(?:对比方案|方案对比|各自给.{0,8}方案|分别给.{0,8}方案|先给出大致方案|选型对比|哪个方案好|\bpk\b)/i.test(txt)) {
+    return false;
+  }
+  return true;
 }
 
 function renderMessages() {
   const el = $('chat-history');
   const timeline = $('chat-timeline');
   const container = timeline?.querySelector('.thread-container');
-  const nearBottom = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 160;
 
   codeBlockStore.clear();
   msgStore.clear();
@@ -1903,7 +2168,7 @@ function renderMessages() {
   }
 
   if (state.chatFocusAgent !== 'all') {
-    renderFocusedAgentMessages(el, timeline, container, nearBottom);
+    renderFocusedAgentMessages(el, timeline, container, state.chatAutoFollow);
     return;
   }
 
@@ -1964,34 +2229,59 @@ function renderMessages() {
       }
       const uniqueAgents = new Set(group.map((g) => g.sender_id));
       if (uniqueAgents.size >= 2) {
-        const mode = state.compareModes.get(m.round_id) || 'split';
+        const isRoleWork = isRoleWorkParallelGroup(group);
+        const defaultMode = isRoleWork ? 'stack' : 'split';
+        const mode = state.compareModes.get(m.round_id) || defaultMode;
         if (mode === 'split') hasActiveSplit = true;
         const activeTabId = state.compareActiveTab.get(m.round_id) || group[0].room_msg_id;
         const colsCls = mode === 'split' ? (group.length >= 3 ? 'mode-split-3' : 'mode-split-2') : `mode-${mode}`;
         const visibleCards = mode === 'tabs' ? group.filter((g) => g.room_msg_id === activeTabId) : group;
 
-        blocks.push(`
-          <section class="compare-group" data-compare-round="${esc(m.round_id)}">
-            <div class="compare-bar">
-              <div class="compare-bar-left">
-                <span>并行方案对比</span>
-                <span class="muted">${group.map((g) => `@${esc(g.sender_id)}`).join(' · ')}</span>
+        if (isRoleWork && mode === 'stack') {
+          const membersSummary = group.map((g) => {
+            const info = getAgentProjectRole(g.sender_id);
+            const cleanTitle = String(info.title || '').replace(/^#\d+\s*/, '').trim();
+            return cleanTitle ? `@${g.sender_id}(${cleanTitle})` : `@${g.sender_id}`;
+          }).join(' · ');
+          blocks.push(`
+            <div class="role-work-round-bar" data-compare-round="${esc(m.round_id)}">
+              <div class="role-work-round-left">
+                <span class="role-work-badge">并行分工推进</span>
+                <span class="muted">${esc(membersSummary)}</span>
               </div>
               <div class="compare-bar-right">
-                <div class="seg-control">
-                  <button type="button" class="seg-btn ${mode === 'split' ? 'active' : ''}" data-cmp-mode="split" data-cmp-round="${esc(m.round_id)}">并排</button>
-                  <button type="button" class="seg-btn ${mode === 'tabs' ? 'active' : ''}" data-cmp-mode="tabs" data-cmp-round="${esc(m.round_id)}">标签</button>
-                  <button type="button" class="seg-btn ${mode === 'stack' ? 'active' : ''}" data-cmp-mode="stack" data-cmp-round="${esc(m.round_id)}">列表</button>
-                </div>
-                <button type="button" class="hdr-pill-btn" data-trigger-synth="true">汇总本轮</button>
+                <button type="button" class="hdr-pill-btn" data-cmp-mode="split" data-cmp-round="${esc(m.round_id)}" title="按需临时切换并排视图">并排看</button>
+                <button type="button" class="hdr-pill-btn" data-trigger-synth="true">汇总进度</button>
               </div>
             </div>
-            ${mode === 'tabs' ? `<div class="compare-tabs-row">${group.map((g) => `<button type="button" class="compare-tab-btn ${g.room_msg_id === activeTabId ? 'active' : ''}" data-cmp-tab="${esc(g.room_msg_id)}" data-cmp-round="${esc(m.round_id)}">@${esc(g.sender_id)}</button>`).join('')}</div>` : ''}
-            <div class="compare-grid ${colsCls}">
-              ${visibleCards.map((g) => renderAgentMessageBody(g, { compactCompare: true })).join('')}
-            </div>
-          </section>
-        `);
+          `);
+          for (const g of group) {
+            blocks.push(renderAgentMessageBody(g));
+          }
+        } else {
+          blocks.push(`
+            <section class="compare-group" data-compare-round="${esc(m.round_id)}">
+              <div class="compare-bar">
+                <div class="compare-bar-left">
+                  <span>${isRoleWork ? '并行分工推进' : '并行方案对比'}</span>
+                  <span class="muted">${group.map((g) => `@${esc(g.sender_id)}`).join(' · ')}</span>
+                </div>
+                <div class="compare-bar-right">
+                  <div class="seg-control">
+                    <button type="button" class="seg-btn ${mode === 'split' ? 'active' : ''}" data-cmp-mode="split" data-cmp-round="${esc(m.round_id)}">并排</button>
+                    <button type="button" class="seg-btn ${mode === 'tabs' ? 'active' : ''}" data-cmp-mode="tabs" data-cmp-round="${esc(m.round_id)}">标签</button>
+                    <button type="button" class="seg-btn ${mode === 'stack' ? 'active' : ''}" data-cmp-mode="stack" data-cmp-round="${esc(m.round_id)}">列表</button>
+                  </div>
+                  <button type="button" class="hdr-pill-btn" data-trigger-synth="true">${isRoleWork ? '汇总进度' : '汇总本轮'}</button>
+                </div>
+              </div>
+              ${mode === 'tabs' ? `<div class="compare-tabs-row">${group.map((g) => `<button type="button" class="compare-tab-btn ${g.room_msg_id === activeTabId ? 'active' : ''}" data-cmp-tab="${esc(g.room_msg_id)}" data-cmp-round="${esc(m.round_id)}">@${esc(g.sender_id)}</button>`).join('')}</div>` : ''}
+              <div class="compare-grid ${colsCls}">
+                ${visibleCards.map((g) => renderAgentMessageBody(g, { compactCompare: true, isRoleWork })).join('')}
+              </div>
+            </section>
+          `);
+        }
         i = j;
         continue;
       }
@@ -2032,15 +2322,45 @@ function renderMessages() {
     i += 1;
   }
 
+  const savedScrollTop = timeline ? timeline.scrollTop : 0;
   container?.classList.toggle('wide-compare', hasActiveSplit);
   el.innerHTML = blocks.join('');
-  if (nearBottom) timeline.scrollTop = timeline.scrollHeight;
-  updateScrollBottomBtn();
+  if (state.chatAutoFollow) scrollTimelineToBottom(false);
+  else {
+    if (timeline) timeline.scrollTop = savedScrollTop;
+    updateScrollBottomBtn();
+  }
 }
 
-/* ---------------- rAF-Throttled Live Streaming Bubbles ---------------- */
+/* ---------------- Intentional Sticky-Follow Scroll & rAF-Throttled Live Streaming ---------------- */
 const pendingStreamUpdates = new Map();
 let streamRafId = null;
+let lastTimelineScrollTop = 0;
+let timelineSmoothUntil = 0;
+let timelineIgnoreNextScroll = false;
+
+function scrollTimelineToBottom(smooth = false) {
+  const tl = $('chat-timeline');
+  if (!tl) return;
+  state.chatAutoFollow = true;
+  if (smooth) {
+    timelineSmoothUntil = performance.now() + 450;
+    tl.scrollTo({ top: tl.scrollHeight, behavior: 'smooth' });
+  } else {
+    timelineIgnoreNextScroll = true;
+    tl.scrollTop = tl.scrollHeight;
+    queueMicrotask(() => { timelineIgnoreNextScroll = false; });
+  }
+  lastTimelineScrollTop = tl.scrollTop;
+  $('btn-scroll-bottom')?.classList.add('hidden');
+}
+
+function detachTimelineAutoFollow() {
+  if (state.chatAutoFollow) {
+    state.chatAutoFollow = false;
+  }
+  updateScrollBottomBtn();
+}
 
 function formatLiveStatusLine(turn) {
   const bits = [
@@ -2056,34 +2376,49 @@ function formatLiveStatusLine(turn) {
 function flushStreamUpdates() {
   streamRafId = null;
   const timeline = $('chat-timeline');
-  const nearBottom = timeline && (timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 180);
+  const shouldFollow = state.chatLayout !== 'split3' && state.chatAutoFollow;
 
   for (const turn of pendingStreamUpdates.values()) {
-    const textEl = document.querySelector(`[data-live-text="${CSS.escape(turn.task_id)}"]`);
-    const statusEl = document.querySelector(`[data-live-status="${CSS.escape(turn.task_id)}"]`);
-    const stepsEl = document.querySelector(`[data-live-steps="${CSS.escape(turn.task_id)}"]`);
+    const tidEsc = CSS.escape(turn.task_id);
+    const textEl = document.querySelector(`[data-live-text="${tidEsc}"]`);
+    const statusEl = document.querySelector(`[data-live-status="${tidEsc}"]`);
+    const hlEl = document.querySelector(`[data-live-trace-headline="${tidEsc}"]`);
+    const badgesEl = document.querySelector(`[data-live-trace-badges="${tidEsc}"]`);
+    const traceBodyEl = document.querySelector(`[data-live-trace-body="${tidEsc}"]`);
     if (!textEl) {
       renderLiveTurns();
       pendingStreamUpdates.clear();
       return;
     }
     if (statusEl) statusEl.textContent = formatLiveStatusLine(turn);
-    if (stepsEl && Array.isArray(turn.steps) && turn.steps.length > 0) {
-      stepsEl.classList.remove('hidden');
-      stepsEl.innerHTML = turn.steps.map((s) => `<span class="stream-step-item"><span class="step-ok">✓</span>${esc(s)}</span>`).join('');
+    if (hlEl || badgesEl) {
+      const traceSum = buildLiveTraceSummary(turn);
+      if (hlEl) hlEl.textContent = traceSum.headline;
+      if (badgesEl) badgesEl.innerHTML = traceSum.badgesHtml;
+    }
+    if (traceBodyEl && state.expandedLiveTraces.has(turn.task_id)) {
+      const nearTraceEnd = traceBodyEl.scrollHeight - traceBodyEl.scrollTop - traceBodyEl.clientHeight < 36;
+      const prevTop = traceBodyEl.scrollTop;
+      traceBodyEl.innerHTML = buildLiveTraceBodyHtml(turn);
+      traceBodyEl.scrollTop = nearTraceEnd ? traceBodyEl.scrollHeight : prevTop;
     }
     if (turn.partial_text && turn.partial_text.length > 0) {
       textEl.innerHTML = `${renderRichText(turn.partial_text)}<span class="stream-cursor"></span>`;
     }
     if (state.chatLayout === 'split3') {
       const colBody = document.querySelector(`[data-split3-scroll="${CSS.escape(turn.agent_id)}"]`);
-      if (colBody && (colBody.scrollHeight - colBody.scrollTop - colBody.clientHeight < 200)) {
+      const colFollow = state.split3AutoFollow.get(turn.agent_id) !== false;
+      if (colBody && colFollow) {
         colBody.scrollTop = colBody.scrollHeight;
       }
     }
   }
   pendingStreamUpdates.clear();
-  if (state.chatLayout !== 'split3' && nearBottom && timeline) timeline.scrollTop = timeline.scrollHeight;
+  if (shouldFollow && timeline) {
+    scrollTimelineToBottom(false);
+  } else {
+    updateScrollBottomBtn();
+  }
 }
 
 function scheduleStreamBubbleUpdate(turn) {
@@ -2097,7 +2432,6 @@ function renderLiveTurns() {
   const container = $('chat-live');
   const timeline = $('chat-timeline');
   if (!container || !timeline) return;
-  const nearBottom = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 180;
 
   const allTurns = [...state.liveTurns.values()].filter((t) => t.room_id === state.currentRoomId);
 
@@ -2110,7 +2444,7 @@ function renderLiveTurns() {
       slot.innerHTML = mine.map(renderSingleLiveTurnCard).join('');
       const emptyEl = document.querySelector(`[data-split3-empty="${CSS.escape(aid)}"]`);
       if (emptyEl) emptyEl.classList.toggle('hidden', mine.length > 0);
-      if (mine.length > 0) {
+      if (mine.length > 0 && state.split3AutoFollow.get(aid) !== false) {
         const colBody = document.querySelector(`[data-split3-scroll="${CSS.escape(aid)}"]`);
         if (colBody) colBody.scrollTop = colBody.scrollHeight;
       }
@@ -2121,11 +2455,12 @@ function renderLiveTurns() {
 
   const turns = state.chatFocusAgent === 'all'
     ? allTurns
-    : allTurns.filter((t) => t.agent_id === state.chatFocusAgent);
+    : allTurns.filter((t) => t.agent_id === state.chatFocusAgent || t.caller_id === state.chatFocusAgent);
 
   if (turns.length === 0) {
     container.innerHTML = '';
     syncRunningControls();
+    updateScrollBottomBtn();
     return;
   }
 
@@ -2135,7 +2470,8 @@ function renderLiveTurns() {
   container.innerHTML = turns.map(renderSingleLiveTurnCard).join('');
 
   syncRunningControls();
-  if (nearBottom) timeline.scrollTop = timeline.scrollHeight;
+  if (state.chatAutoFollow) scrollTimelineToBottom(false);
+  else updateScrollBottomBtn();
 }
 
 /* ---------------- Context Attachments (Paste Screenshot, Drag-Drop, File Picker, @file) ---------------- */
@@ -2259,7 +2595,7 @@ function handleComposerInlineAc() {
     })
     .map((p) => ({ kind: 'agent', label: `@${p.agent_id}`, sub: shortRoleBadge(p.role_hint, p.priority_rank), insert: `@${p.agent_id} ` }));
   if (!q || 'all'.includes(q)) {
-    agentItems.push({ kind: 'agent', label: '@all', sub: '全员并行对比方案', insert: '@all ' });
+    agentItems.push({ kind: 'agent', label: '@all', sub: hasAssignedRolesInCurrentRoom() ? '全员按分工并行推进' : '全员并行对比方案', insert: '@all ' });
   }
 
   state.ac = { open: true, kind: 'at', startIdx, items: agentItems, selectedIdx: 0 };
@@ -2504,9 +2840,15 @@ async function runHotBackup() {
 
 async function sendPromptNow(text, attachments = []) {
   if (!state.currentRoomId) return;
+  const { tokens } = parseLeadingInputMentions(text);
+  const directTarget = tokens.length === 0 ? getEffectiveDirectTarget() : null;
   const res = await api(`/api/rooms/${state.currentRoomId}/messages`, {
     method: 'POST',
-    body: JSON.stringify({ text, attachments }),
+    body: JSON.stringify({
+      text,
+      attachments,
+      ...(directTarget ? { target_agent_id: directTarget } : {}),
+    }),
   });
   if (res.user_message) {
     state.messages.push(res.user_message);
@@ -2531,9 +2873,9 @@ async function sendPromptNow(text, attachments = []) {
   if (!state.activeRounds.some((r) => r.round_id === res.round_id)) {
     state.activeRounds.push({ round_id: res.round_id, hops_used: 1, max_hops: state.room?.max_hops_per_round || 5 });
   }
+  state.chatAutoFollow = true;
   renderLiveTurns();
-  const timeline = $('chat-timeline');
-  if (timeline) timeline.scrollTop = timeline.scrollHeight;
+  scrollTimelineToBottom(false);
   // Refresh sidebar title if auto-title triggered
   setTimeout(() => loadRoomsQuietly(), 350);
 }
@@ -2780,21 +3122,99 @@ async function openProjectCharterModal(projectId, initialTab = 'charter') {
   }
 }
 
-async function createRelayThreadNow(projectId, sourceRoomId = null) {
+async function createRelayThreadNow(projectId, sourceRoomId = null, directAgentId = null, customTitle = '') {
   if (!projectId) return;
   try {
     const res = await api(`/api/projects/${projectId}/rooms`, {
       method: 'POST',
-      body: JSON.stringify({ source_room_id: sourceRoomId }),
+      body: JSON.stringify({
+        source_room_id: directAgentId ? null : sourceRoomId,
+        ...(directAgentId ? { direct_agent_id: directAgentId } : {}),
+        ...(customTitle ? { title: customTitle } : {}),
+      }),
     });
     state.collapsedProjects.delete(projectId);
-    toast(`已开启干净新对话「${res.room.title}」，自动继承项目章程与分工`);
+    toast(directAgentId
+      ? `已开启项目私聊「${res.room.title}」（共享章程与分工，支持跨端呼叫传话）`
+      : `已开启干净新对话「${res.room.title}」，自动继承项目章程与分工`);
     switchView('chat');
     await loadRooms();
     await selectRoom(res.room.room_id);
   } catch (err) {
     toast(`新建项目对话失败: ${err.message}`, 'err');
   }
+}
+
+async function createDirectThreadNow(agentId, projectId = null, customTitle = '') {
+  if (!agentId) return;
+  if (projectId) {
+    return createRelayThreadNow(projectId, null, agentId, customTitle);
+  }
+  try {
+    const res = await api('/api/rooms', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: customTitle || `私聊 @${agentId}`,
+        workspace_dir: state.room?.workspace_dir || null,
+        default_mode: 'collab',
+        direct_agent_id: agentId,
+      }),
+    });
+    toast(`已开启 1对1 私聊「${res.room.title}」（支持后台呼叫其他成员传话）`);
+    switchView('chat');
+    await loadRooms();
+    await selectRoom(res.room.room_id);
+  } catch (err) {
+    toast(`创建私聊失败: ${err.message}`, 'err');
+  }
+}
+
+function openNewDmModal(projectId = null) {
+  state.newDmProjectId = projectId || null;
+  const proj = projectId ? (state.projects || []).find((p) => p.project_id === projectId) : null;
+  $('new-dm-title').textContent = proj ? `在「${proj.name}」发起 1对1 私聊` : '发起 1对1 专属私聊';
+  $('new-dm-subtitle').textContent = proj
+    ? '与项目群聊并行共存，自动继承项目章程、目录所有权与里程碑；私聊中 TA 仍可后台呼叫其他成员并传话'
+    : '消息默认直达所选成员，同群其他成员保持待命，TA 需要时可随时后台呼叫对方并传话';
+  $('new-dm-custom-title').value = '';
+
+  const rolesMap = new Map((proj?.roles || []).map((r) => [r.agent_id, r]));
+  const baseAgents = state.room?.participants?.length
+    ? state.room.participants
+    : [
+        { agent_id: 'claude', priority_rank: 1, enabled: true, role_hint: '主控' },
+        { agent_id: 'codex', priority_rank: 2, enabled: true, role_hint: '主力程序员' },
+        { agent_id: 'agy', priority_rank: 3, enabled: true, role_hint: '协作' },
+        { agent_id: 'copilot', priority_rank: 4, enabled: false, role_hint: '可选协作' },
+        { agent_id: 'dsh', priority_rank: 5, enabled: false, role_hint: '可选协作' },
+      ];
+
+  $('new-dm-agent-list').innerHTML = baseAgents.map((p) => {
+    const aid = p.agent_id;
+    const mk = modelKey(aid);
+    const pr = rolesMap.get(aid);
+    const rank = pr?.priority_rank ?? p.priority_rank ?? 50;
+    const roleTitle = pr?.role_title || shortRoleBadge(p.role_hint, rank);
+    const own = pr?.ownership_paths ? ` · 目录: ${pr.ownership_paths}` : '';
+    const sub = `${roleTitle}${own}${pr?.responsibilities ? ` · ${pr.responsibilities}` : ''}`;
+    return `
+      <button type="button" class="dm-agent-card" data-pick-dm-agent="${esc(aid)}">
+        <div class="dm-agent-card-left">
+          <div class="mini-avatar av-${mk}">${avatarGlyph(mk)}</div>
+          <div class="dm-agent-meta">
+            <div class="dm-agent-title">
+              <span class="who-${mk}">@${esc(aid)}</span>
+              <span class="role-badge">#${rank} ${esc(roleTitle)}</span>
+            </div>
+            <div class="dm-agent-sub" title="${esc(sub)}">${esc(sub)}</div>
+          </div>
+        </div>
+        <span class="muted" style="font-size:11.5px;flex-shrink:0;">发起私聊 →</span>
+      </button>
+    `;
+  }).join('');
+
+  $('new-dm-modal').classList.remove('hidden');
 }
 
 async function triggerManualSynthesisNow() {
@@ -2825,9 +3245,9 @@ async function triggerManualSynthesisNow() {
       state.liveTurns.set(lt.task_id, { ...lt, started_ms: Date.parse(lt.started_at || '') || Date.now() });
     }
     state.activeRounds.push({ round_id: res.round_id, hops_used: 1, max_hops: 1 });
+    state.chatAutoFollow = true;
     renderLiveTurns();
-    const timeline = $('chat-timeline');
-    if (timeline) timeline.scrollTop = timeline.scrollHeight;
+    scrollTimelineToBottom(false);
   } catch (err) {
     toast(`汇总失败: ${err.message}`, 'err');
   }
@@ -3686,7 +4106,7 @@ function renderOpsStats() {
     ledgerHtml = `
       <div class="row-between" style="margin-bottom:10px;flex-wrap:wrap;gap:8px;">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span class="pill healthy">独立直读 5 大 CLI 原生日志</span>
+          <span class="pill healthy">独立直读 5 大 CLI 原生日志 + AgentHub 实时账本</span>
           ${ds ? `<span class="foot-tier ${ds.tier === 'off_peak' ? 'off-peak' : 'peak'}" title="${esc(ds.schedule)}">DeepSeek 当前: ${esc(ds.label)} (${esc(ds.bj_time)} CST)</span>` : ''}
         </div>
         <div style="display:flex;align-items:center;gap:10px;">
@@ -3776,7 +4196,7 @@ function renderOpsStats() {
 
       ${(ledger.by_model || []).length > 0 ? `
         <div class="ops-card" style="padding:0;overflow:hidden;margin-bottom:14px;">
-          <div style="padding:11px 15px;border-bottom:1px solid var(--line);font-weight:600;font-size:12.5px;">按真实调用模型拆解（30 天）</div>
+          <div style="padding:11px 15px;border-bottom:1px solid var(--line);font-weight:600;font-size:12.5px;">按真实调用模型拆解（${esc(rangeLabel)}）</div>
           <table class="ledger-table">
             <thead>
               <tr>
@@ -4332,6 +4752,7 @@ function syncMentionToolbar() {
   document.querySelectorAll('[data-mention-all]').forEach((btn) => {
     btn.classList.toggle('active', isAll);
   });
+  syncComposerDirectMode();
 }
 
 function toggleMention(agentId) {
@@ -4421,6 +4842,7 @@ function openRolesModal() {
 function openNewRoomModal() {
   $('new-room-title').value = '';
   $('new-room-ws').value = state.appSettings?.default_workspace || state.appSettings?.projects_root || '';
+  if ($('new-room-direct-agent')) $('new-room-direct-agent').value = '';
   $('new-room-modal').classList.remove('hidden');
   $('new-room-title').focus();
 }
@@ -4432,6 +4854,7 @@ function openRoomSettings() {
   $('setting-perm-mode').value = state.room.permission_mode || 'auto';
   $('setting-mode').value = state.room.default_mode;
   $('setting-max-hops').value = state.room.max_hops_per_round;
+  if ($('setting-direct-agent')) $('setting-direct-agent').value = state.room.direct_agent_id || '';
   $('setting-auto-synth').checked = state.room.auto_synthesize;
   $('setting-auto-failover').checked = state.room.auto_failover;
   $('settings-modal').classList.remove('hidden');
@@ -4524,6 +4947,12 @@ function connectSse() {
         }
       }
 
+      // Refresh spend ledger & balances right after an agent message (with usage_json) commits to SQLite!
+      if (name === 'room.message' && ev.payload?.sender_type === 'agent') {
+        loadSpendLedger(true).catch(() => {});
+        setTimeout(() => loadAccountBalances(true, true).catch(() => {}), 1200);
+      }
+
       // Scope room refresh to the active room so background rooms never wipe our DOM or text selection!
       const evRoomId = ev.payload?.room_id;
       if (evRoomId && evRoomId !== state.currentRoomId) {
@@ -4566,6 +4995,8 @@ function connectSse() {
     else if (typeof p.delta === 'string') turn.partial_text += p.delta;
     if (p.status_text) turn.status_text = p.status_text;
     if (Array.isArray(p.steps)) turn.steps = p.steps;
+    if (Array.isArray(p.activities)) turn.activities = p.activities;
+    if (typeof p.thinking_preview === 'string') turn.thinking_preview = p.thinking_preview;
     if (p.provider_name) turn.provider_name = p.provider_name;
     if (p.actual_model) turn.actual_model = p.actual_model;
     if (Number.isFinite(p.ttft_ms)) turn.ttft_ms = p.ttft_ms;
@@ -4577,6 +5008,7 @@ function connectSse() {
     const p = JSON.parse(msg.data).payload || {};
     if (!p.task_id) return;
     state.liveTurns.delete(p.task_id);
+    state.expandedLiveTraces.delete(p.task_id);
     renderLiveTurns();
     scheduleRefresh(true);
     loadWorkspaceStatus().catch(() => {});
@@ -4602,7 +5034,8 @@ function updateScrollBottomBtn() {
     return;
   }
   const dist = tl.scrollHeight - tl.scrollTop - tl.clientHeight;
-  btn.classList.toggle('hidden', dist < 180);
+  const shouldShow = (!state.chatAutoFollow && dist > 28) || dist > 140;
+  btn.classList.toggle('hidden', !shouldShow);
 }
 
 // Re-render deferred updates once user releases text selection
@@ -4657,6 +5090,30 @@ document.addEventListener('click', async (e) => {
   // Project tree & charter actions
   const openCharterBtn = t.closest('[data-open-charter]');
   if (openCharterBtn) { e.stopPropagation(); openProjectCharterModal(openCharterBtn.dataset.openCharter); return; }
+
+  const newProjDmBtn = t.closest('[data-new-proj-dm]');
+  if (newProjDmBtn) {
+    e.stopPropagation();
+    openNewDmModal(newProjDmBtn.dataset.newProjDm);
+    return;
+  }
+
+  const pickDmAgentBtn = t.closest('[data-pick-dm-agent]');
+  if (pickDmAgentBtn) {
+    const aid = pickDmAgentBtn.dataset.pickDmAgent;
+    const customTitle = $('new-dm-custom-title')?.value?.trim() || '';
+    const pid = state.newDmProjectId;
+    $('new-dm-modal').classList.add('hidden');
+    await createDirectThreadNow(aid, pid, customTitle);
+    return;
+  }
+
+  const spawnDmBtn = t.closest('[data-spawn-dm-agent]');
+  if (spawnDmBtn) {
+    const aid = spawnDmBtn.dataset.spawnDmAgent;
+    await createDirectThreadNow(aid, state.room?.project_id || null);
+    return;
+  }
 
   const newProjThreadBtn = t.closest('[data-new-proj-thread]');
   if (newProjThreadBtn) {
@@ -4903,6 +5360,18 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  const followupBtn = t.closest('[data-followup-msg]');
+  if (followupBtn) {
+    const m = msgStore.get(followupBtn.dataset.followupMsg);
+    if (m) {
+      $('chat-input').value = `@${m.sender_id} 请继续推进你负责的这部分：`;
+      syncMentionToolbar();
+      autoResizeInput();
+      $('chat-input').focus();
+    }
+    return;
+  }
+
   const collapseBtn = t.closest('[data-collapse-msg]');
   if (collapseBtn) {
     const id = collapseBtn.dataset.collapseMsg;
@@ -4971,6 +5440,33 @@ document.addEventListener('click', async (e) => {
 
   // Stop generation
   if (t.closest('[data-stop-room]')) { truncateCurrentRoom(); return; }
+
+  // Toggle clickable expandable live tool/command/thinking drawer
+  const liveTraceBtn = t.closest('[data-toggle-live-trace]');
+  if (liveTraceBtn) {
+    const tid = liveTraceBtn.dataset.toggleLiveTrace;
+    if (tid) {
+      const opening = !state.expandedLiveTraces.has(tid);
+      if (opening) state.expandedLiveTraces.add(tid);
+      else state.expandedLiveTraces.delete(tid);
+      const box = document.querySelector(`[data-live-trace-box="${CSS.escape(tid)}"]`);
+      box?.classList.toggle('open', opening);
+      const turn = state.liveTurns.get(tid);
+      if (turn) {
+        const sum = buildLiveTraceSummary(turn);
+        const badgesEl = document.querySelector(`[data-live-trace-badges="${CSS.escape(tid)}"]`);
+        if (badgesEl) badgesEl.innerHTML = sum.badgesHtml;
+        if (opening) {
+          const bodyEl = document.querySelector(`[data-live-trace-body="${CSS.escape(tid)}"]`);
+          if (bodyEl) {
+            bodyEl.innerHTML = buildLiveTraceBodyHtml(turn);
+            bodyEl.scrollTop = bodyEl.scrollHeight;
+          }
+        }
+      }
+    }
+    return;
+  }
 
   // Model effort buttons
   const rtBtn = t.closest('[data-rt-agent]');
@@ -5711,8 +6207,57 @@ $('btn-prev-patch').addEventListener('click', () => requestPatchApply(state.draw
 $('btn-open-ws').addEventListener('click', () => openRightDrawer('workspace'));
 $('status-ws-btn').addEventListener('click', () => openRightDrawer('workspace'));
 
-$('chat-timeline').addEventListener('scroll', updateScrollBottomBtn);
-$('btn-scroll-bottom').addEventListener('click', () => $('chat-timeline')?.scrollTo({ top: $('chat-timeline').scrollHeight, behavior: 'smooth' }));
+// Intentional sticky-follow scroll tracking: scrolling UP by even 1 notch detaches immediately!
+const chatTimelineEl = $('chat-timeline');
+chatTimelineEl.addEventListener('wheel', (e) => {
+  if (state.chatLayout === 'split3') {
+    const colBody = e.target instanceof Element ? e.target.closest('.split3-col-body[data-split3-scroll]') : null;
+    if (colBody) {
+      const aid = colBody.dataset.split3Scroll;
+      if (e.deltaY < 0) state.split3AutoFollow.set(aid, false);
+    }
+    return;
+  }
+  if (e.deltaY < 0) {
+    detachTimelineAutoFollow();
+  }
+}, { passive: true });
+
+chatTimelineEl.addEventListener('pointerdown', (e) => {
+  // Clicking/dragging directly on the vertical scrollbar track immediately detaches auto-follow
+  if (state.chatLayout === 'split3') return;
+  const rect = chatTimelineEl.getBoundingClientRect();
+  if (e.clientX >= rect.right - 18) {
+    detachTimelineAutoFollow();
+  }
+}, { passive: true });
+
+chatTimelineEl.addEventListener('scroll', () => {
+  const curTop = chatTimelineEl.scrollTop;
+  const dist = chatTimelineEl.scrollHeight - curTop - chatTimelineEl.clientHeight;
+  // Moving UP is ALWAYS user intent (scrollTimelineToBottom only ever moves down)
+  if (curTop < lastTimelineScrollTop - 2) {
+    state.chatAutoFollow = false;
+  } else if (!timelineIgnoreNextScroll && performance.now() > timelineSmoothUntil) {
+    if (dist <= 16) {
+      state.chatAutoFollow = true;
+    } else if (dist > 40) {
+      state.chatAutoFollow = false;
+    }
+  }
+  lastTimelineScrollTop = curTop;
+  updateScrollBottomBtn();
+}, { passive: true });
+
+chatTimelineEl.addEventListener('scroll', (e) => {
+  const colBody = e.target instanceof Element ? e.target.closest('.split3-col-body[data-split3-scroll]') : null;
+  if (!colBody) return;
+  const aid = colBody.dataset.split3Scroll;
+  const dist = colBody.scrollHeight - colBody.scrollTop - colBody.clientHeight;
+  state.split3AutoFollow.set(aid, dist <= 24);
+}, true);
+
+$('btn-scroll-bottom').addEventListener('click', () => scrollTimelineToBottom(true));
 $('btn-load-more').addEventListener('click', async () => {
   const oldest = state.messages[0]?.created_at;
   if (oldest) await loadCurrentRoom({ forceRender: true, prependBefore: oldest });
@@ -5980,6 +6525,7 @@ $('btn-save-settings').addEventListener('click', async () => {
         permission_mode: $('setting-perm-mode').value,
         default_mode: $('setting-mode').value,
         max_hops_per_round: Number($('setting-max-hops').value) || 5,
+        direct_agent_id: $('setting-direct-agent') ? ($('setting-direct-agent').value || null) : undefined,
         auto_synthesize: $('setting-auto-synth').checked,
         auto_failover: $('setting-auto-failover').checked,
       }),
@@ -6182,24 +6728,49 @@ $('btn-delete-project').addEventListener('click', () => {
   });
 });
 
-// New Room Modal
+// New Room & New DM Modals + Direct Banner Controls
+$('btn-direct-spawn-thread')?.addEventListener('click', () => {
+  const target = getEffectiveDirectTarget();
+  if (target) createDirectThreadNow(target, state.room?.project_id || null);
+});
+$('btn-direct-exit')?.addEventListener('click', async () => {
+  if (state.chatFocusAgent !== 'all') {
+    setChatFocusAgent('all');
+    toast('已切回群聊视图与默认发送');
+  } else if (state.room?.direct_agent_id && state.currentRoomId) {
+    try {
+      await api(`/api/rooms/${state.currentRoomId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ direct_agent_id: null }),
+      });
+      toast('已将当前会话切换为多 Agent 协作群聊');
+      await loadRooms();
+    } catch (err) { toast(`切换失败: ${err.message}`, 'err'); }
+  }
+});
+$('new-dm-close')?.addEventListener('click', () => $('new-dm-modal').classList.add('hidden'));
+$('new-dm-cancel')?.addEventListener('click', () => $('new-dm-modal').classList.add('hidden'));
+
 $('btn-new-room').addEventListener('click', openNewRoomModal);
 $('new-room-close').addEventListener('click', () => $('new-room-modal').classList.add('hidden'));
 $('new-room-cancel').addEventListener('click', () => $('new-room-modal').classList.add('hidden'));
 $('new-room-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
-    const title = $('new-room-title').value.trim() || `协作群 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
+    const directAgent = $('new-room-direct-agent')?.value || null;
+    const title = $('new-room-title').value.trim()
+      || (directAgent ? `私聊 @${directAgent}` : `协作群 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`);
     const res = await api('/api/rooms', {
       method: 'POST',
       body: JSON.stringify({
         title,
         workspace_dir: $('new-room-ws').value.trim() || null,
         default_mode: $('new-room-mode').value,
+        ...(directAgent ? { direct_agent_id: directAgent } : {}),
       }),
     });
     $('new-room-modal').classList.add('hidden');
-    toast('已创建新会话');
+    toast(directAgent ? `已创建 @${directAgent} 专属私聊` : '已创建新会话');
     await selectRoom(res.room.room_id);
     await loadRoomsQuietly();
   } catch (err) { toast(`创建失败: ${err.message}`, 'err'); }
@@ -6313,6 +6884,11 @@ $('chat-input').addEventListener('keydown', (e) => {
 
 // Global Keyboard Shortcuts
 document.addEventListener('keydown', (e) => {
+  const tag = (e.target?.tagName || '').toUpperCase();
+  const inTextField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable;
+  if (!inTextField && state.view === 'chat' && (e.key === 'PageUp' || e.key === 'ArrowUp' || e.key === 'Home')) {
+    detachTimelineAutoFollow();
+  }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     if (state.cmdPalette.open) closeCommandPalette();
@@ -6342,6 +6918,7 @@ document.addEventListener('keydown', (e) => {
     const modalIds = [
       'artifact-modal',
       'new-room-modal',
+      'new-dm-modal',
       'settings-modal',
       'roles-modal',
       'new-skill-modal',

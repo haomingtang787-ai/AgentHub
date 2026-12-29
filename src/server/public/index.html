@@ -101,7 +101,7 @@
         <button class="sb-nav-item sb-footer-settings" data-view="settings" title="应用设置、协作团队开关与版本更新 (Ctrl+,)">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           <span>设置与团队</span>
-          <span class="sb-pill" id="sb-ver-pill">v1.4.0</span>
+          <span class="sb-pill" id="sb-ver-pill">v1.5.0</span>
           <span class="sb-dot hidden" id="sb-update-dot"></span>
         </button>
       </div>
@@ -123,6 +123,7 @@
               <span id="hdr-ms-label">里程碑 0/0</span>
             </button>
             <h1 id="room-title" class="editable-title" title="双击重命名会话">多 Agent 协作群聊</h1>
+            <span id="hdr-direct-pill" class="hdr-direct-pill hidden" title="1对1 专属私聊：消息直达该成员，需要时 TA 仍可后台呼叫其他成员并传话">🔒 私聊</span>
             <button id="btn-open-ws" class="ws-pill" title="点击打开右侧工作区变更与文件台（可在设置中切换目录）">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
               <span id="hdr-ws-label">...</span>
@@ -247,6 +248,16 @@
             </div>
 
             <div class="composer-card">
+              <div id="direct-target-banner" class="direct-target-banner hidden">
+                <div class="direct-banner-left">
+                  <span class="direct-lock-ico">🔒</span>
+                  <span id="direct-banner-text">私聊直达</span>
+                </div>
+                <div class="direct-banner-acts">
+                  <button type="button" id="btn-direct-spawn-thread" class="direct-banner-btn hidden" title="在同项目/当前工作区开启独立 1对1 私聊线程">新建独立私聊</button>
+                  <button type="button" id="btn-direct-exit" class="direct-banner-btn" title="切回群聊默认发送">切回群聊</button>
+                </div>
+              </div>
               <div class="dock-toolbar">
                 <div class="dock-tools-left" id="mention-toolbar">
                   <button type="button" id="btn-mention-default" class="tool-chip active" data-mention-clear="true" title="不指定 @，默认由本群 #1 负责人响应">默认</button>
@@ -255,7 +266,7 @@
                   <button type="button" class="tool-chip c-agy" data-mention-toggle="agy" title="可多选并行：同时 @agy">@agy</button>
                   <button type="button" class="tool-chip c-copilot hidden" data-mention-toggle="copilot" title="可多选并行：同时 @copilot">@copilot</button>
                   <button type="button" class="tool-chip c-dsh hidden" data-mention-toggle="dsh" title="可多选并行：同时 @dsh">@dsh</button>
-                  <button type="button" class="tool-chip c-all" data-mention-all="true" title="全员并行各自回复并开启对比视图">@all</button>
+                  <button type="button" class="tool-chip c-all" data-mention-all="true" title="全员并行回复（未分工时开启方案对比；已分工项目按各自岗位并行推进）">@all</button>
                   <span class="toolbar-div"></span>
                   <button type="button" id="btn-manual-synth" class="tool-chip" title="当你觉得讨论够了，点此由当前 #1 负责人汇总以上内容">汇总</button>
                 </div>
@@ -624,6 +635,17 @@
             <input id="setting-max-hops" type="number" min="1" max="12" value="5" />
           </label>
         </div>
+        <label class="field">
+          <span>会话模式（群聊 / 1对1 专属私聊）</span>
+          <select id="setting-direct-agent">
+            <option value="">协作群聊（默认发给 #1 负责人，@ 指定成员）</option>
+            <option value="claude">1对1 私聊 @claude（仍可后台呼叫其他成员传话）</option>
+            <option value="codex">1对1 私聊 @codex（仍可后台呼叫其他成员传话）</option>
+            <option value="agy">1对1 私聊 @agy（仍可后台呼叫其他成员传话）</option>
+            <option value="copilot">1对1 私聊 @copilot（仍可后台呼叫其他成员传话）</option>
+            <option value="dsh">1对1 私聊 @dsh（仍可后台呼叫其他成员传话）</option>
+          </select>
+        </label>
         <label class="check-row">
           <input id="setting-auto-synth" type="checkbox" />
           <span>每轮结束后自动汇总（默认关闭，需要时再点「汇总」）</span>
@@ -848,6 +870,17 @@
             </div>
           </label>
           <label class="field">
+            <span>对话类型</span>
+            <select id="new-room-direct-agent">
+              <option value="">多 Agent 协作群聊（默认 #1 负责人，支持 @ 互调）</option>
+              <option value="claude">1对1 专属私聊 @claude（可跨端呼叫其他成员传话）</option>
+              <option value="codex">1对1 专属私聊 @codex（可跨端呼叫其他成员传话）</option>
+              <option value="agy">1对1 专属私聊 @agy（可跨端呼叫其他成员传话）</option>
+              <option value="copilot">1对1 专属私聊 @copilot（可跨端呼叫其他成员传话）</option>
+              <option value="dsh">1对1 专属私聊 @dsh（可跨端呼叫其他成员传话）</option>
+            </select>
+          </label>
+          <label class="field">
             <span>协作模式</span>
             <select id="new-room-mode">
               <option value="collab">自由互调协作（允许 Agent 互相调用）</option>
@@ -860,6 +893,30 @@
           <button type="submit" class="btn-primary-flat">创建</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Native ContentDialog: Quick 1-on-1 Private Chat Picker (Project / Standalone) -->
+  <div id="new-dm-modal" class="modal hidden">
+    <div class="dialog-box small-dialog">
+      <div class="dialog-head">
+        <div>
+          <h3 id="new-dm-title">发起项目 1对1 私聊</h3>
+          <div id="new-dm-subtitle" class="muted">自动共享该项目章程、分工与里程碑；私聊时 TA 仍可后台呼叫其他成员并传话</div>
+        </div>
+        <button id="new-dm-close" type="button" class="hdr-icon-btn">×</button>
+      </div>
+      <div class="dialog-body">
+        <label class="field">
+          <span>私聊标题（可选，留空自动命名）</span>
+          <input id="new-dm-custom-title" type="text" placeholder="例如：私聊 @codex · 战斗AI调优" />
+        </label>
+        <div class="section-label" style="margin:2px 0 0;">选择要一对一私聊的成员（点击立即创建）</div>
+        <div id="new-dm-agent-list" class="dm-picker-grid"></div>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" id="new-dm-cancel" class="btn-secondary">取消</button>
+      </div>
     </div>
   </div>
 

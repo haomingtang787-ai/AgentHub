@@ -683,6 +683,7 @@ export class GatewayHttpServer {
           sourceRoomId: body.source_room_id || null,
           handoffSummary: body.handoff_summary || '',
           defaultMode: body.default_mode || 'collab',
+          directAgentId: body.direct_agent_id || null,
         });
         return this.sendJson(res, 201, out, req);
       }
@@ -756,6 +757,7 @@ export class GatewayHttpServer {
           workspaceDir: validatedWorkspace,
           projectId: body.project_id || null,
           participantIds: body.participant_ids || null,
+          directAgentId: body.direct_agent_id || null,
         });
         return this.sendJson(res, 201, { room });
       }
@@ -858,6 +860,7 @@ export class GatewayHttpServer {
           mode: body.mode || null,
           maxHops: body.max_hops || null,
           attachments: body.attachments || [],
+          targetAgentId: body.target_agent_id || null,
         });
         return this.sendJson(res, 202, out, req);
       }
@@ -951,6 +954,7 @@ export class GatewayHttpServer {
           autoFailover: body.auto_failover,
           autoSynthesize: body.auto_synthesize,
           workspaceDir: validatedWorkspace,
+          directAgentId: body.direct_agent_id,
         });
         return this.sendJson(res, 200, { room });
       }
