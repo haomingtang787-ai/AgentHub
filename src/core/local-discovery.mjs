@@ -142,14 +142,14 @@ function unwrapShimToTarget(shimPath, knownRelTargets = []) {
   return null;
 }
 
-async function probeCliVersion(command, args, timeoutMs = 6000) {
+async function probeCliVersion(command, args, timeoutMs = 6000, extraEnv = {}) {
   const start = Date.now();
   try {
     const { stdout, stderr } = await execFileAsync(command, args, {
       encoding: 'utf8',
       timeout: timeoutMs,
       windowsHide: true,
-      env: { ...process.env, NO_PROXY: '127.0.0.1,localhost,::1' },
+      env: { ...process.env, NO_PROXY: '127.0.0.1,localhost,::1', ...extraEnv },
     });
     const out = `${stdout || ''}\n${stderr || ''}`.trim().split(/\r?\n/)[0]?.trim() || 'ready';
     return {
@@ -340,6 +340,148 @@ async function discoverAgyBinary(home, appData, localAppData, nodeExe, configFal
 
   if (isRealPath(configFallback)) {
     const found = tryExe(configFallback, 'config-fallback');
+    if (found) return found;
+  }
+
+  return { executablePath: null, command: null, args: [], probeArgs: ['--version'], source: 'not-found', checked };
+}
+
+async function discoverCopilotBinary(home, appData, localAppData, nodeExe, configFallback, extraBinDirs = [], manualOverride = null) {
+  const checked = [];
+  const tryExe = (exePath, source) => {
+    if (!exePath) return null;
+    checked.push(exePath);
+    if (!fs.existsSync(exePath)) return null;
+    if (/\.exe$/i.test(exePath)) {
+      return { executablePath: exePath, command: exePath, args: [], probeArgs: ['--version'], source };
+    }
+    if (/\.(js|mjs|cjs)$/i.test(exePath)) {
+      return { executablePath: nodeExe, command: nodeExe, args: [exePath], probeArgs: [exePath, '--version'], source };
+    }
+    if (/\.(cmd|bat|ps1)$/i.test(exePath)) {
+      const unwrapped = unwrapShimToTarget(exePath, ['copilot.exe', 'node_modules\\@github\\copilot\\index.js']);
+      if (unwrapped && unwrapped !== exePath) return tryExe(unwrapped, `${source}-shim`);
+    }
+    return null;
+  };
+
+  if (isRealPath(manualOverride)) {
+    const found = tryExe(manualOverride, 'user-override');
+    if (found) return found;
+  }
+
+  // 1. PATH lookup
+  const whereHits = await whereWindows('copilot');
+  for (const hit of whereHits) {
+    const found = tryExe(hit, 'path');
+    if (found) return found;
+  }
+
+  // 2. Standard Windows install locations (VS Code Copilot shim, ~/.local/bin, npm/pnpm/bun)
+  const candidates = [
+    [path.win32.join(localAppData, 'Programs', 'Microsoft VS Code', 'bin', 'copilot-shim', 'copilot.exe'), 'vscode-copilot-shim'],
+    [path.win32.join(localAppData, 'Programs', 'Microsoft VS Code Insiders', 'bin', 'copilot-shim', 'copilot.exe'), 'vscode-insiders-shim'],
+    [path.win32.join(home, '.local', 'bin', 'copilot.exe'), 'user-local-bin'],
+    ...extraBinDirs.flatMap((d) => [
+      [path.win32.join(d, 'copilot.exe'), 'pkg-mgr-bin'],
+      [path.win32.join(d, 'copilot.cmd'), 'pkg-mgr-cmd'],
+    ]),
+  ];
+  for (const [cand, src] of candidates) {
+    const found = tryExe(cand, src);
+    if (found) return found;
+  }
+
+  if (isRealPath(configFallback)) {
+    const found = tryExe(configFallback, 'config-fallback');
+    if (found) return found;
+  }
+
+  return { executablePath: null, command: null, args: [], probeArgs: ['--version'], source: 'not-found', checked };
+}
+
+async function discoverDshBinary(home, appData, localAppData, nodeExe, configFallback, extraBinDirs = [], manualOverride = null) {
+  const checked = [];
+  const tryCmdOrExe = (targetPath, source) => {
+    if (!targetPath) return null;
+    checked.push(targetPath);
+    if (!fs.existsSync(targetPath)) return null;
+    const lower = targetPath.toLowerCase();
+    if (/\.cmd$/i.test(lower)) {
+      const dir = path.win32.dirname(targetPath);
+      const harnessExe = path.win32.resolve(dir, '..', '..', '..', '..', 'DeepSeek Harness.exe');
+      const cliJs = path.win32.resolve(dir, '..', '..', '..', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js');
+      if (fs.existsSync(harnessExe)) {
+        return {
+          executablePath: harnessExe,
+          command: harnessExe,
+          args: ['--expose-internals', cliJs],
+          probeArgs: ['--expose-internals', cliJs, '--version'],
+          extraEnv: { ELECTRON_RUN_AS_NODE: '1' },
+          source: `${source}-unwrapped`,
+        };
+      }
+      // Fallback: parse custom dsh.cmd if installed in a different layout
+      try {
+        const raw = fs.readFileSync(targetPath, 'utf8');
+        const m = raw.match(/"([^"]+DeepSeek Harness\.exe)"\s+--expose-internals\s+"([^"]+cli\.js)"/i);
+        if (m) {
+          const ex = path.win32.resolve(dir, m[1].replace(/^%~dp0/i, ''));
+          const js = path.win32.resolve(dir, m[2].replace(/^%~dp0/i, ''));
+          if (fs.existsSync(ex)) {
+            return {
+              executablePath: ex,
+              command: ex,
+              args: ['--expose-internals', js],
+              probeArgs: ['--expose-internals', js, '--version'],
+              extraEnv: { ELECTRON_RUN_AS_NODE: '1' },
+              source: `${source}-parsed`,
+            };
+          }
+        }
+      } catch { /* ignore */ }
+    }
+    if (/\.exe$/i.test(lower)) {
+      const baseDir = path.win32.dirname(targetPath);
+      const cliJs = path.win32.join(baseDir, 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js');
+      if (lower.endsWith('deepseek harness.exe')) {
+        return {
+          executablePath: targetPath,
+          command: targetPath,
+          args: ['--expose-internals', cliJs],
+          probeArgs: ['--expose-internals', cliJs, '--version'],
+          extraEnv: { ELECTRON_RUN_AS_NODE: '1' },
+          source,
+        };
+      }
+      return { executablePath: targetPath, command: targetPath, args: [], probeArgs: ['--version'], source };
+    }
+    return null;
+  };
+
+  if (isRealPath(manualOverride)) {
+    const found = tryCmdOrExe(manualOverride, 'user-override');
+    if (found) return found;
+  }
+
+  const whereHits = await whereWindows('dsh');
+  for (const hit of whereHits) {
+    const found = tryCmdOrExe(hit, 'path');
+    if (found) return found;
+  }
+
+  const candidates = [
+    [path.win32.join(localAppData, 'Programs', 'DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd'), 'localappdata-dsh-cmd'],
+    [path.win32.join(localAppData, 'Programs', 'DeepSeek Harness', 'DeepSeek Harness.exe'), 'localappdata-dsh-exe'],
+    ...extraBinDirs.map((d) => [path.win32.join(d, 'dsh.cmd'), 'pkg-mgr-cmd']),
+  ];
+  for (const [cand, src] of candidates) {
+    const found = tryCmdOrExe(cand, src);
+    if (found) return found;
+  }
+
+  if (isRealPath(configFallback)) {
+    const found = tryCmdOrExe(configFallback, 'config-fallback');
     if (found) return found;
   }
 
@@ -539,7 +681,84 @@ async function discoverModelCatalog({ home, agyCommand, cacheDir = null, onAgyRe
       models: agyModels,
       efforts: [],
     },
+    copilot: {
+      default_model: null,
+      default_effort: null,
+      models: [
+        { id: '', label: '默认（跟随 Copilot）' },
+        { id: 'claude-sonnet-4.6', label: 'Claude Sonnet 4.6' },
+        { id: 'gpt-5.4', label: 'GPT-5.4' },
+        { id: 'gpt-5-mini', label: 'GPT-5 Mini' },
+        { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+      ],
+      efforts: [],
+    },
+    dsh: {
+      default_model: 'deepseek-flash',
+      default_effort: 'high',
+      models: [
+        { id: '', label: '默认（跟随 ~/.dsh 配置）' },
+        { id: 'deepseek-flash', label: 'DeepSeek V4.1 Flash' },
+        { id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro' },
+        { id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' },
+        { id: 'deepseek-chat', label: 'DeepSeek Chat' },
+      ],
+      efforts: [
+        { id: '', label: '默认' },
+        { id: 'low', label: '低' },
+        { id: 'medium', label: '中' },
+        { id: 'high', label: '高' },
+      ],
+    },
   };
+}
+
+/**
+ * Passive Windows-wide scanner for additional local AI CLIs & coding tools
+ * (modeled after CC-Switch's broad local ecosystem detection; excludes ollama & openclaw per user policy).
+ */
+async function discoverOtherLocalAiTools(home, appData, localAppData) {
+  const specs = [
+    { id: 'qoder', name: 'Qoder CLI / IDE', cmd: 'qoder', dotDir: '.qoder', progDir: 'Qoder CN', kind: 'cli+ide' },
+    { id: 'gemini', name: 'Gemini CLI', cmd: 'gemini', dotDir: '.gemini', progDir: null, kind: 'cli', requireCmd: true },
+    { id: 'opencode', name: 'OpenCode', cmd: 'opencode', dotDir: '.opencode', progDir: null, kind: 'cli' },
+    { id: 'kimi', name: 'Kimi CLI', cmd: 'kimi', dotDir: '.kimi', progDir: null, kind: 'cli' },
+    { id: 'qwen', name: 'Qwen Code CLI', cmd: 'qwen', dotDir: '.qwen', progDir: null, kind: 'cli' },
+    { id: 'aider', name: 'Aider CLI', cmd: 'aider', dotDir: '.aider', progDir: null, kind: 'cli' },
+    { id: 'cline', name: 'Cline', cmd: 'cline', dotDir: '.cline', progDir: null, kind: 'ide-agent' },
+    { id: 'codebuddy', name: 'CodeBuddy', cmd: 'codebuddy', dotDir: '.codebuddy', progDir: null, kind: 'cli+ide' },
+    { id: 'workbuddy', name: 'WorkBuddy', cmd: 'workbuddy', dotDir: '.workbuddy', progDir: null, kind: 'desktop-agent' },
+    { id: 'stepcode', name: 'StepCode', cmd: 'stepcode', dotDir: '.stepcode', progDir: null, kind: 'cli' },
+    { id: 'zcode', name: 'ZCode', cmd: 'zcode', dotDir: '.zcode', progDir: null, kind: 'cli' },
+    { id: 'grok', name: 'Grok Build', cmd: 'grok', dotDir: '.grok', progDir: null, kind: 'cli' },
+    { id: 'goose', name: 'Goose CLI', cmd: 'goose', dotDir: '.config\\goose', progDir: null, kind: 'cli' },
+    { id: 'kiro', name: 'Kiro', cmd: 'kiro', dotDir: '.kiro', progDir: 'Kiro', kind: 'ide-agent' },
+    { id: 'cursor', name: 'Cursor', cmd: 'cursor', dotDir: '.cursor', progDir: 'cursor', kind: 'ide-agent' },
+    { id: 'windsurf', name: 'Windsurf', cmd: 'windsurf', dotDir: '.windsurf', progDir: 'Windsurf', kind: 'ide-agent' },
+    { id: 'trae', name: 'TRAE', cmd: 'trae', dotDir: '.trae', progDir: 'TRAE SOLO CN', kind: 'ide-agent' },
+  ];
+
+  const found = await Promise.all(
+    specs.map(async (s) => {
+      const whereHits = s.cmd ? await whereWindows(s.cmd) : [];
+      const dotPath = s.dotDir ? path.win32.join(home, s.dotDir) : '';
+      const hasDot = Boolean(dotPath && fs.existsSync(dotPath));
+      const progPath = s.progDir ? path.win32.join(localAppData, 'Programs', s.progDir) : '';
+      const hasProg = Boolean(progPath && fs.existsSync(progPath));
+      if (s.requireCmd && whereHits.length === 0) return null;
+      if (whereHits.length === 0 && !hasDot && !hasProg) return null;
+      return {
+        id: s.id,
+        name: s.name,
+        kind: s.kind,
+        cli_path: whereHits[0] || null,
+        config_dir: hasDot ? dotPath : null,
+        app_dir: hasProg ? progPath : null,
+        has_cli: whereHits.length > 0,
+      };
+    })
+  );
+  return found.filter(Boolean);
 }
 
 /**
@@ -570,7 +789,7 @@ export class LocalDiscoveryService {
 
   saveCliOverrides(patch = {}) {
     const cur = this.loadCliOverrides();
-    for (const id of ['claude', 'codex', 'agy']) {
+    for (const id of ['claude', 'codex', 'agy', 'copilot', 'dsh']) {
       if (patch[id] === undefined) continue;
       const val = String(patch[id] || '').trim();
       if (!val) delete cur[id];
@@ -622,10 +841,12 @@ export class LocalDiscoveryService {
       return isRealPath(c.location?.executable_path) ? c.location.executable_path : null;
     };
 
-    const [claudeBin, codexBin, agyBin] = await Promise.all([
+    const [claudeBin, codexBin, agyBin, copilotBin, dshBin] = await Promise.all([
       discoverClaudeBinary(home, appData, localAppData, nodeExe, fallbackFor('claude'), extraBinDirs, cliOverrides.claude),
       discoverCodexBinary(home, appData, localAppData, nodeExe, fallbackFor('codex'), extraBinDirs, cliOverrides.codex),
       discoverAgyBinary(home, appData, localAppData, nodeExe, fallbackFor('agy'), extraBinDirs, cliOverrides.agy),
+      discoverCopilotBinary(home, appData, localAppData, nodeExe, fallbackFor('copilot'), extraBinDirs, cliOverrides.copilot),
+      discoverDshBinary(home, appData, localAppData, nodeExe, fallbackFor('dsh'), extraBinDirs, cliOverrides.dsh),
     ]);
 
     const probeEntry = async (agentId, bin) => {
@@ -644,7 +865,7 @@ export class LocalDiscoveryService {
           probe_detail: `未在本机 PATH 或默认目录检测到 ${agentId} CLI`,
         };
       }
-      const probe = await probeCliVersion(bin.command, bin.probeArgs);
+      const probe = await probeCliVersion(bin.command, bin.probeArgs, 6000, bin.extraEnv || {});
       return {
         agent_id: agentId,
         installed: true,
@@ -660,10 +881,12 @@ export class LocalDiscoveryService {
       };
     };
 
-    const [claudeProbe, codexProbe, agyProbe, extensions, modelCatalog] = await Promise.all([
+    const [claudeProbe, codexProbe, agyProbe, copilotProbe, dshProbe, extensions, modelCatalog, otherTools] = await Promise.all([
       probeEntry('claude', claudeBin),
       probeEntry('codex', codexBin),
       probeEntry('agy', agyBin),
+      probeEntry('copilot', copilotBin),
+      probeEntry('dsh', dshBin),
       discoverNativeExtensionsAsync({
         workspaceDir: effectiveWorkspace,
         discoveredBinaries: {
@@ -682,6 +905,7 @@ export class LocalDiscoveryService {
           }
         },
       }),
+      discoverOtherLocalAiTools(home, appData, localAppData),
     ]);
 
     const providerSummary = this.providerPricingService.refresh() && this.providerPricingService.getSummary();
@@ -690,6 +914,16 @@ export class LocalDiscoveryService {
       claude: { ...claudeProbe, provider: providerSummary.providers.claude || null },
       codex: { ...codexProbe, provider: providerSummary.providers.codex || null },
       agy: { ...agyProbe, provider: providerSummary.providers.agy || null },
+      copilot: {
+        ...copilotProbe,
+        default_room_enabled: false,
+        provider: providerSummary.providers.copilot || null,
+      },
+      dsh: {
+        ...dshProbe,
+        default_room_enabled: false,
+        provider: providerSummary.providers.dsh || null,
+      },
     };
 
     const allAgents = Object.values(agentsMap);
@@ -697,6 +931,7 @@ export class LocalDiscoveryService {
     const summary = {
       agents_total: allAgents.length,
       agents_available: allAgents.filter((a) => a.available).length,
+      other_tools_detected: otherTools.length,
       total_skills: allExt.reduce((acc, e) => acc + (e.skills?.length || 0), 0),
       total_plugins: allExt.reduce((acc, e) => acc + (e.plugins?.length || 0), 0),
       total_mcps: new Set(allExt.flatMap((e) => e.mcp_servers || [])).size,
@@ -713,6 +948,7 @@ export class LocalDiscoveryService {
       cli_overrides: cliOverrides,
       summary,
       agents: agentsMap,
+      other_local_tools: otherTools,
       providers: providerSummary.providers,
       pricing: providerSummary,
       extensions,
@@ -743,7 +979,7 @@ export class LocalDiscoveryService {
       const protocol = card.metadata?.cli_protocol;
       const shouldDiscover =
         card.metadata?.auto_discover === true ||
-        ['claude-cli', 'codex-cli', 'agy-cli'].includes(protocol);
+        ['claude-cli', 'codex-cli', 'agy-cli', 'copilot-cli', 'dsh-cli'].includes(protocol);
 
       if (!shouldDiscover) return card;
 

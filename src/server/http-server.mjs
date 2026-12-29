@@ -394,11 +394,12 @@ export class GatewayHttpServer {
         if (this.discoveryService?.snapshot) {
           this.discoveryService.snapshot.providers = summary.providers;
           this.discoveryService.snapshot.pricing = summary;
-          for (const id of ['claude', 'codex', 'agy']) {
+          for (const id of ['claude', 'codex', 'agy', 'copilot', 'dsh']) {
             if (this.discoveryService.snapshot.agents?.[id]) {
               this.discoveryService.snapshot.agents[id].provider = summary.providers[id] || null;
             }
           }
+          this.accountBalanceService?.cache && (this.accountBalanceService.cacheAt = 0);
         }
         return this.sendJson(res, 200, { ok: true, pricing: summary }, req);
       }
@@ -500,7 +501,8 @@ export class GatewayHttpServer {
       }
 
       if (req.method === 'GET' && pathname === '/api/spend/ledger' && this.sessionSpendService) {
-        const days = Number(url.searchParams.get('days') || 30);
+        const rawDays = url.searchParams.get('days');
+        const days = rawDays === 'all' || rawDays === '0' ? 'all' : Number(rawDays || 30);
         return this.sendJson(res, 200, this.sessionSpendService.getSpendLedger({ days }), req);
       }
 
@@ -637,6 +639,33 @@ export class GatewayHttpServer {
           created_dir: createdDir,
           projects_root: this.appUpdateService?.getInfo()?.projects_root || null,
         }, req);
+      }
+
+      const projMsItemMatch = pathname.match(/^\/api\/projects\/([^/]+)\/milestones\/([^/]+)$/);
+      if (req.method === 'PATCH' && projMsItemMatch && this.projectService) {
+        const body = await this.readJsonBody(req);
+        const project = this.projectService.updateMilestone(projMsItemMatch[1], projMsItemMatch[2], body, { actorId: 'user' });
+        return this.sendJson(res, 200, { project, milestones: project.milestones }, req);
+      }
+      if (req.method === 'DELETE' && projMsItemMatch && this.projectService) {
+        const project = this.projectService.deleteMilestone(projMsItemMatch[1], projMsItemMatch[2], { actorId: 'user' });
+        return this.sendJson(res, 200, { project, milestones: project.milestones }, req);
+      }
+
+      const projMsMatch = pathname.match(/^\/api\/projects\/([^/]+)\/milestones$/);
+      if (req.method === 'GET' && projMsMatch && this.projectService) {
+        const project = this.projectService.getProject(projMsMatch[1]);
+        if (!project) return this.sendJson(res, 404, { error: 'PROJECT_NOT_FOUND' }, req);
+        return this.sendJson(res, 200, { milestones: project.milestones, summary: project.milestone_summary }, req);
+      }
+      if (req.method === 'POST' && projMsMatch && this.projectService) {
+        const body = await this.readJsonBody(req);
+        const items = Array.isArray(body.items) ? body.items : [body];
+        const project = this.projectService.upsertMilestones(projMsMatch[1], items, {
+          replace: Boolean(body.replace),
+          actorId: 'user',
+        });
+        return this.sendJson(res, 201, { project, milestones: project.milestones }, req);
       }
 
       const projRolesMatch = pathname.match(/^\/api\/projects\/([^/]+)\/roles$/);

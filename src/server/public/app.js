@@ -22,7 +22,9 @@ const state = {
   projects: [],
   collapsedProjects: new Set(),
   activeCharterProjectId: null,
+  activeCharterTab: 'charter',
   charterRolesDraft: [],
+  activeMilestones: [],
   rooms: [],
   roomFilter: '',
   currentRoomId: localStorage.getItem(`${LS_PREFIX}last_room`) || null,
@@ -107,6 +109,8 @@ function modelKey(id) {
   const s = String(id || '').toLowerCase();
   if (s.includes('claude') || s.includes('master')) return 'claude';
   if (s.includes('codex') || s.includes('planner')) return 'codex';
+  if (s.includes('copilot')) return 'copilot';
+  if (s.includes('dsh') || s.includes('harness')) return 'dsh';
   if (s.includes('agy') || s.includes('antigravity') || s.includes('reviewer')) return 'agy';
   return 'user';
 }
@@ -115,6 +119,8 @@ function avatarGlyph(key) {
   if (key === 'claude') return 'C';
   if (key === 'codex') return 'X';
   if (key === 'agy') return 'A';
+  if (key === 'copilot') return 'G';
+  if (key === 'dsh') return 'D';
   return '我';
 }
 
@@ -879,6 +885,7 @@ async function loadCurrentRoom({ forceRender = false, prependBefore = null } = {
   // Update header & sidebar chrome
   $('room-title').textContent = state.room.title;
   const projPill = $('btn-open-project-charter');
+  const msPill = $('btn-open-project-milestones');
   const relayBtn = $('btn-relay-thread');
   if (state.room.project_id) {
     const pObj = state.projects.find((p) => p.project_id === state.room.project_id);
@@ -890,10 +897,22 @@ async function loadCurrentRoom({ forceRender = false, prependBefore = null } = {
         (pObj.roles || []).filter((r) => r.enabled).every((r) => r.role_title && !/待协商/.test(r.role_title));
       tagEl.textContent = hasAll ? '章程 ✓' : '章程 · 待补齐';
     }
+    if (msPill) {
+      const ms = pObj?.milestone_summary || { total: 0, done: 0, in_review: 0 };
+      const msLbl = $('hdr-ms-label');
+      if (msLbl) {
+        msLbl.textContent = ms.in_review > 0
+          ? `里程碑 ${ms.done}/${ms.total} · ${ms.in_review}待验`
+          : `里程碑 ${ms.done}/${ms.total}`;
+      }
+      msPill.classList.toggle('has-review', ms.in_review > 0);
+      msPill.classList.remove('hidden');
+    }
     projPill?.classList.remove('hidden');
     relayBtn?.classList.remove('hidden');
   } else {
     projPill?.classList.add('hidden');
+    msPill?.classList.add('hidden');
     relayBtn?.classList.add('hidden');
   }
   $('room-mode-tag').textContent = state.room.default_mode === 'collab' ? '互调' : '直问';
@@ -1495,7 +1514,11 @@ function renderInlineApprovals() {
 
 function getOrderedChatAgents() {
   const parts = state.room?.participants || [];
-  if (parts.length > 0) return parts;
+  if (parts.length > 0) {
+    const spokeIds = new Set(state.messages.filter((m) => m.sender_type === 'agent').map((m) => m.sender_id));
+    const active = parts.filter((p) => p.enabled || spokeIds.has(p.agent_id));
+    return active.length > 0 ? active : parts;
+  }
   return [
     { agent_id: 'claude', priority_rank: 1, enabled: true, health_status: 'healthy', role_hint: '主控' },
     { agent_id: 'codex', priority_rank: 2, enabled: true, health_status: 'healthy', role_hint: '协作' },
@@ -1729,7 +1752,7 @@ function renderSplit3Messages(el, timeline, container) {
     `;
   }).join('');
 
-  el.innerHTML = `<div class="split3-grid">${colsHtml}</div>`;
+  el.innerHTML = `<div class="split3-grid ${agents.length >= 4 ? 'cols-4' : ''}">${colsHtml}</div>`;
   el.querySelectorAll('.split3-col-body').forEach((colBody) => {
     colBody.scrollTop = colBody.scrollHeight;
   });
@@ -1804,7 +1827,7 @@ function renderFocusedAgentMessages(el, timeline, container, nearBottom) {
       shownAny = true;
       const atts = m.trace_meta?.attachments || [];
       const attsHtml = atts.length > 0
-        ? `<div class="user-attach-row">${atts.map((a) => `<span class="user-attach-chip" data-open-file="${esc(a.path)}" title="${esc(a.path)}">${a.kind === 'image' ? '🖼' : '📄'} ${esc(a.name)}</span>`).join('')}</div>`
+        ? `<div class="user-attach-row">${atts.map((a) => `<span class="user-attach-chip" data-open-file="${esc(a.path)}" title="${esc(a.path)}">${a.kind === 'folder' ? '📁' : a.kind === 'image' ? '🖼' : '📄'} ${esc(a.name)}</span>`).join('')}</div>`
         : '';
       blocks.push(`
         <div class="turn-user-wrap" data-msg-id="${esc(m.room_msg_id)}">
@@ -1981,7 +2004,7 @@ function renderMessages() {
     } else if (m.sender_type === 'user') {
       const atts = m.trace_meta?.attachments || [];
       const attsHtml = atts.length > 0
-        ? `<div class="user-attach-row">${atts.map((a) => `<span class="user-attach-chip" data-open-file="${esc(a.path)}" title="${esc(a.path)}">${a.kind === 'image' ? '🖼' : '📄'} ${esc(a.name)}</span>`).join('')}</div>`
+        ? `<div class="user-attach-row">${atts.map((a) => `<span class="user-attach-chip" data-open-file="${esc(a.path)}" title="${esc(a.path)}">${a.kind === 'folder' ? '📁' : a.kind === 'image' ? '🖼' : '📄'} ${esc(a.name)}</span>`).join('')}</div>`
         : '';
       blocks.push(`
         <div class="turn-user-wrap" data-msg-id="${esc(m.room_msg_id)}">
@@ -2122,9 +2145,9 @@ function renderComposerAttachments() {
   strip.innerHTML = state.attachments
     .map((a, idx) => `
       <div class="att-chip" title="${esc(a.path)}">
-        ${a.previewUrl ? `<img src="${esc(a.previewUrl)}" alt=""/>` : `<span>${a.kind === 'image' ? '🖼' : '📄'}</span>`}
-        <span>${esc(a.name)}</span>
-        <button type="button" class="att-del" data-remove-att="${idx}" title="移除附件">×</button>
+        ${a.previewUrl ? `<img src="${esc(a.previewUrl)}" alt=""/>` : `<span>${a.kind === 'folder' ? '📁' : a.kind === 'image' ? '🖼' : '📄'}</span>`}
+        <span>${esc(a.name)}${a.kind === 'folder' ? '/' : ''}</span>
+        <button type="button" class="att-del" data-remove-att="${idx}" title="移除引用">×</button>
       </div>
     `)
     .join('');
@@ -2156,17 +2179,18 @@ async function uploadBrowserFile(file) {
   renderComposerAttachments();
 }
 
-function addLocalFileRef(fp, name = null, size = 0) {
-  const cleanName = name || fp.split(/[\\/]/).pop();
+function addLocalFileRef(fp, name = null, size = 0, kindHint = null) {
+  const cleanName = name || fp.split(/[\\/]/).filter(Boolean).pop() || fp;
   if (state.attachments.some((a) => a.path === fp)) return;
-  const isImg = /\.(png|jpe?g|webp|gif|bmp)$/i.test(cleanName);
+  const isFolder = kindHint === 'folder';
+  const isImg = !isFolder && (kindHint === 'image' || /\.(png|jpe?g|webp|gif|bmp)$/i.test(cleanName));
   state.attachments.push({
     attachment_id: null,
     name: cleanName,
     path: fp,
-    kind: isImg ? 'image' : 'file',
-    mime_type: isImg ? 'image/png' : 'text/plain',
-    byte_size: size,
+    kind: isFolder ? 'folder' : (isImg ? 'image' : 'file'),
+    mime_type: isFolder ? 'inode/directory' : (isImg ? 'image/png' : 'text/plain'),
+    byte_size: isFolder ? 0 : size,
   });
   renderComposerAttachments();
 }
@@ -2228,25 +2252,28 @@ function handleComposerInlineAc() {
   }
 
   state.ac = { open: true, kind: 'at', startIdx, items: agentItems, selectedIdx: 0 };
-  if (agentItems.length > 0) renderInlineAc('提及成员或工作区文件（↑↓ 选择，Enter/Tab 插入）');
+  if (agentItems.length > 0) renderInlineAc('提及成员或工作区文件夹/文件（↑↓ 选择，Enter/Tab 插入）');
 
   if (acTimer) clearTimeout(acTimer);
   acTimer = setTimeout(async () => {
     const files = await fetchWorkspaceFilesForAc(q);
     if (!state.ac.open || state.ac.kind !== 'at') return;
-    const fileItems = files.slice(0, 10).map((f) => ({
-      kind: 'file',
-      label: `📄 ${f.name}`,
-      sub: f.path,
-      insert: `\`${f.path}\` `,
-      absPath: f.abs_path,
-      fileName: f.name,
-    }));
+    const fileItems = files.slice(0, 10).map((f) => {
+      const isDir = f.kind === 'folder';
+      return {
+        kind: isDir ? 'folder' : 'file',
+        label: isDir ? `📁 ${f.name}/` : `📄 ${f.name}`,
+        sub: f.path,
+        insert: `\`${f.path}\` `,
+        absPath: f.abs_path,
+        fileName: f.name,
+      };
+    });
     const combined = [...agentItems, ...fileItems];
     if (combined.length === 0) { closeInlineAc(); return; }
     state.ac.items = combined;
     state.ac.selectedIdx = Math.min(state.ac.selectedIdx, combined.length - 1);
-    renderInlineAc('提及成员或工作区文件（↑↓ 选择，Enter/Tab 插入）');
+    renderInlineAc('提及成员或工作区文件夹/文件（↑↓ 选择，Enter/Tab 插入）');
   }, 120);
 }
 
@@ -2276,8 +2303,8 @@ function acceptInlineAc(idx) {
   input.value = `${before}${item.insert}${after}`;
   const nextPos = before.length + item.insert.length;
   input.setSelectionRange(nextPos, nextPos);
-  if (item.kind === 'file' && item.absPath) {
-    addLocalFileRef(item.absPath, item.fileName);
+  if ((item.kind === 'file' || item.kind === 'folder') && item.absPath) {
+    addLocalFileRef(item.absPath, item.fileName, 0, item.kind);
   }
   closeInlineAc();
   syncMentionToolbar();
@@ -2651,13 +2678,79 @@ function renderCharterRolesEditor() {
   }).join('');
 }
 
-async function openProjectCharterModal(projectId) {
+function switchCharterModalTab(tab) {
+  state.activeCharterTab = tab === 'milestones' ? 'milestones' : 'charter';
+  $('tab-charter-main')?.classList.toggle('active', state.activeCharterTab === 'charter');
+  $('tab-charter-ms')?.classList.toggle('active', state.activeCharterTab === 'milestones');
+  $('charter-pane-main')?.classList.toggle('hidden', state.activeCharterTab !== 'charter');
+  $('charter-pane-milestones')?.classList.toggle('hidden', state.activeCharterTab !== 'milestones');
+}
+
+function renderMilestonesBoard() {
+  const list = state.activeMilestones || [];
+  const doneCnt = list.filter((m) => m.status === 'done').length;
+  const reviewCnt = list.filter((m) => m.status === 'in_review').length;
+  const pct = list.length > 0 ? Math.round((doneCnt / list.length) * 100) : 0;
+
+  const tabCnt = $('tab-ms-count');
+  if (tabCnt) tabCnt.textContent = `${doneCnt}/${list.length}`;
+  const progTxt = $('ms-progress-text');
+  if (progTxt) {
+    progTxt.textContent = `已完成 ${doneCnt} / ${list.length} 项（${pct}%）${reviewCnt > 0 ? ` · ${reviewCnt} 项待你实机验收` : ''}`;
+  }
+  const fill = $('ms-progress-fill');
+  if (fill) fill.style.width = `${pct}%`;
+
+  const box = $('milestones-board-list');
+  if (!box) return;
+  if (list.length === 0) {
+    box.innerHTML = `
+      <div class="split3-empty" style="padding:28px 14px;">
+        <div>还没有拆解项目里程碑任务板</div>
+        <div class="muted">可点右上角「AI 自动拆解里程碑」，或在上方表单手动添加第一项阶段任务。</div>
+      </div>
+    `;
+    return;
+  }
+
+  box.innerHTML = list.map((m) => {
+    const owner = m.owner_agent_id ? `@${m.owner_agent_id}` : '待认领';
+    const mk = m.owner_agent_id ? modelKey(m.owner_agent_id) : '';
+    return `
+      <div class="ms-card st-${esc(m.status)}">
+        <div class="ms-card-top">
+          <div class="ms-card-left">
+            <span class="ms-phase-tag">${esc(m.phase || `#${m.seq_no}`)}</span>
+            <span class="ms-card-title">${esc(m.title)}</span>
+            <span class="role-badge ${mk ? `who-${mk}` : ''}">${esc(owner)}</span>
+          </div>
+          <div class="ms-card-acts">
+            <select class="ms-status-select" data-ms-status="${esc(m.milestone_id)}" title="切换任务状态">
+              <option value="todo" ${m.status === 'todo' ? 'selected' : ''}>待做</option>
+              <option value="in_progress" ${m.status === 'in_progress' ? 'selected' : ''}>进行中</option>
+              <option value="in_review" ${m.status === 'in_review' ? 'selected' : ''}>待验收</option>
+              <option value="done" ${m.status === 'done' ? 'selected' : ''}>已完成</option>
+              <option value="blocked" ${m.status === 'blocked' ? 'selected' : ''}>阻塞</option>
+            </select>
+            ${m.status !== 'done' ? `<button type="button" class="btn-ok" style="height:24px;padding:0 8px;font-size:11px;" data-ms-approve="${esc(m.milestone_id)}" title="确认实机验收通过并打勾">验收通过 ✓</button>` : ''}
+            ${m.status !== 'done' ? `<button type="button" class="btn-secondary" style="height:24px;padding:0 8px;font-size:11px;" data-ms-dispatch="${esc(m.milestone_id)}" title="在对话框里直接派给负责人执行">派工</button>` : ''}
+            <button type="button" class="conv-act-btn del" data-ms-delete="${esc(m.milestone_id)}" title="删除里程碑">×</button>
+          </div>
+        </div>
+        ${m.acceptance_criteria ? `<div class="ms-card-detail"><strong>验收标准：</strong>${esc(m.acceptance_criteria)}</div>` : ''}
+        ${m.evidence ? `<div class="ms-card-evidence">验证证据：${esc(m.evidence)}</div>` : ''}
+      </div>
+    `;
+  }).join('');
+}
+
+async function openProjectCharterModal(projectId, initialTab = 'charter') {
   if (!projectId) return;
   try {
     const res = await api(`/api/projects/${projectId}`);
     const p = res.project;
     state.activeCharterProjectId = p.project_id;
-    $('charter-modal-title').textContent = `项目章程与分工 · ${p.name}`;
+    $('charter-modal-title').textContent = `项目章程与里程碑 · ${p.name}`;
     $('ch-name').value = p.name || '';
     $('ch-stage').value = p.charter?.stage || '';
     $('ch-ws').value = p.workspace_dir || '';
@@ -2666,7 +2759,10 @@ async function openProjectCharterModal(projectId) {
     $('ch-rules').value = p.charter?.rules || '';
     $('ch-decisions').value = p.charter?.decisions || '';
     state.charterRolesDraft = (p.roles || []).map((r) => ({ ...r }));
+    state.activeMilestones = (p.milestones || []).map((m) => ({ ...m }));
     renderCharterRolesEditor();
+    renderMilestonesBoard();
+    switchCharterModalTab(initialTab);
     $('project-charter-modal').classList.remove('hidden');
   } catch (err) {
     toast(`加载项目章程失败: ${err.message}`, 'err');
@@ -2934,8 +3030,14 @@ function renderEcologyView() {
     </div>
   `;
 
-  const order = ['claude', 'codex', 'agy'];
-  const titles = { claude: 'Claude Code · #1 主控', codex: 'Codex CLI · #2 主力', agy: 'Antigravity · #3 协作' };
+  const order = ['claude', 'codex', 'agy', 'copilot', 'dsh'];
+  const titles = {
+    claude: 'Claude Code · #1 主控',
+    codex: 'Codex CLI · #2 主力',
+    agy: 'Antigravity · #3 协作',
+    copilot: 'GitHub Copilot · 可选 #4',
+    dsh: 'DeepSeek Harness · 可选 #5',
+  };
   $('eco-agents-grid').innerHTML = bannerHtml + order
     .map((id) => {
       const a = disc.agents?.[id];
@@ -2977,11 +3079,17 @@ function renderEcologyView() {
         const h5 = s.gemini_5h_pct;
         const cls = wk !== null && wk < 20 ? 'err' : (wk !== null && wk < 50 ? 'warn' : '');
         ecoBalHtml = `<div style="margin-top:2px;"><span class="eco-bal-pill ${cls}">Gemini 周余 ${wk !== null ? `${Math.round(wk)}%` : '--'} · 5h余 ${h5 !== null ? `${Math.round(h5)}%` : '--'}${s.third_party_weekly_pct !== null ? ` · 第三方 ${Math.round(s.third_party_weekly_pct)}%` : ''}</span></div>`;
-      } else if (balInfo?.billing_mode === 'subscription') {
+      } else if (id === 'copilot' && balInfo?.ok && balInfo.summary) {
+        const s = balInfo.summary;
+        const pct = s.premium_remaining_pct;
+        const cls = pct !== null && pct < 20 ? 'err' : (pct !== null && pct < 50 ? 'warn' : '');
+        const cntTxt = s.premium_entitlement ? ` (${s.premium_remaining}/${s.premium_entitlement})` : '';
+        ecoBalHtml = `<div style="margin-top:2px;"><span class="eco-bal-pill ${cls}">高级请求余 ${pct !== null ? `${pct}%` : '--'}${cntTxt}</span></div>`;
+      } else if (balInfo?.billing_mode === 'subscription' || balInfo?.billing_mode === 'coding_plan') {
         const b5 = balInfo.subscription_limits?.buckets?.find((x) => x.window === '5h');
         const bwk = balInfo.subscription_limits?.buckets?.find((x) => x.window === 'weekly');
         const subText = (b5 || bwk)
-          ? `订阅额度 ${bwk ? `周余 ${Math.round(bwk.remaining_pct)}%` : ''}${b5 && bwk ? ' · ' : ''}${b5 ? `5h余 ${Math.round(b5.remaining_pct)}%` : ''}`
+          ? `套餐额度 ${bwk ? `周余 ${Math.round(bwk.remaining_pct)}%` : ''}${b5 && bwk ? ' · ' : ''}${b5 ? `5h余 ${Math.round(b5.remaining_pct)}%` : ''}`
           : '官方订阅账号 (OAuth 已登录)';
         ecoBalHtml = `<div style="margin-top:2px;"><span class="eco-bal-pill">${esc(subText)}</span></div>`;
       } else if (balInfo?.billing_mode === 'local_free') {
@@ -2989,7 +3097,8 @@ function renderEcologyView() {
       } else if (balInfo?.ok && Number.isFinite(balInfo.total_balance)) {
         const sym = balInfo.currency === 'USD' ? '$' : '¥';
         const cls = !balInfo.is_available || balInfo.total_balance <= 0 ? 'err' : (balInfo.total_balance < 5 ? 'warn' : '');
-        ecoBalHtml = `<div style="margin-top:2px;"><span class="eco-bal-pill ${cls}">账户余额 ${sym}${Number(balInfo.total_balance).toFixed(2)}</span></div>`;
+        const lifeTxt = Number.isFinite(balInfo.lifetime_cost) ? ` · 累计 ¥${Number(balInfo.lifetime_cost).toFixed(1)}` : '';
+        ecoBalHtml = `<div style="margin-top:2px;"><span class="eco-bal-pill ${cls}">账户余额 ${sym}${Number(balInfo.total_balance).toFixed(2)}${lifeTxt}</span></div>`;
       }
       return `
         <div class="eco-agent-card">
@@ -3026,7 +3135,32 @@ function renderEcologyView() {
         </div>
       `;
     })
-    .join('');
+    .join('') + (() => {
+      const others = disc.other_local_tools || [];
+      if (others.length === 0) return '';
+      return `
+        <div class="other-tools-panel" style="grid-column:1 / -1;">
+          <div class="row-between" style="flex-wrap:wrap;gap:6px;">
+            <div>
+              <strong style="font-size:12.5px;">本机扫描到的其他 AI 工具 / CLI（${others.length}）</strong>
+              <span class="muted" style="margin-left:8px;">已自动检索 Windows PATH、用户目录与已安装程序（仅展示，不干扰群聊团队）</span>
+            </div>
+            <span class="pill">全量本地检测</span>
+          </div>
+          <div class="other-tools-grid">
+            ${others.map((t) => {
+              const tip = [t.cli_path && `CLI: ${t.cli_path}`, t.config_dir && `配置: ${t.config_dir}`, t.app_dir && `程序: ${t.app_dir}`].filter(Boolean).join('\n');
+              return `
+                <div class="other-tool-chip" title="${esc(tip)}">
+                  <strong>${esc(t.name)}</strong>
+                  <span class="tool-badge">${t.has_cli ? 'CLI 可用' : esc(t.kind)}</span>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    })();
 
   renderUnifiedSkillHub();
 
@@ -3247,11 +3381,12 @@ async function loadAccountBalances(force = false, quiet = true) {
       : await api('/api/accounts/balances');
     state.accountBalances = data;
 
-    // Update bottom status bar & sidebar spend pill with live balance + Agy quota
+    // Update bottom status bar & sidebar spend pill with live balance + Agy + Copilot quota
     const balBtn = $('status-balance-btn');
     const sbPill = $('sb-spend-pill');
     const okApi = (data.api_accounts || []).find((a) => a.ok && Number.isFinite(a.total_balance));
     const agySum = data.agy_quota?.ok ? data.agy_quota.summary : null;
+    const copSum = data.copilot_quota?.ok ? data.copilot_quota.summary : null;
 
     const parts = [];
     const tipParts = [];
@@ -3268,9 +3403,14 @@ async function loadAccountBalances(force = false, quiet = true) {
       parts.push(`Agy ${wk}/${h5}`);
       tipParts.push(`Agy Gemini 周余 ${wk}${agySum.gemini_weekly_reset ? ` (${agySum.gemini_weekly_reset})` : ''} · 5小时余 ${h5}${agySum.gemini_5h_reset ? ` (${agySum.gemini_5h_reset})` : ''}`);
     }
+    if (copSum && copSum.premium_remaining_pct !== null) {
+      const cp = `${Math.round(copSum.premium_remaining_pct)}%`;
+      parts.push(`Copilot ${cp}`);
+      tipParts.push(`GitHub Copilot 高级请求余 ${copSum.premium_remaining_pct}%${copSum.premium_entitlement ? ` (${copSum.premium_remaining}/${copSum.premium_entitlement})` : ''}${copSum.reset_in ? ` · ${copSum.reset_in}` : ''}`);
+    }
     if (balBtn) {
       balBtn.textContent = parts.length > 0 ? parts.join(' · ') : '余额未查询';
-      balBtn.title = tipParts.length > 0 ? `${tipParts.join(' | ')} · 点击查看账户余额与额度` : '点击查看账户余额与 Agy 额度';
+      balBtn.title = tipParts.length > 0 ? `${tipParts.join(' | ')} · 点击查看账户余额与额度` : '点击查看账户余额、Copilot 与 Agy 额度';
     }
 
     if (state.view === 'spend') renderAccountBalancesPanel();
@@ -3285,16 +3425,16 @@ function renderAccountBalancesPanel() {
   if (!el) return;
   const data = state.accountBalances;
   if (!data) {
-    el.innerHTML = '<div class="balance-card muted">正在查询本机 API 账户余额与 Agy 实时额度...</div>';
+    el.innerHTML = '<div class="balance-card muted">正在查询本机全部 CLI 的账户余额与实时额度...</div>';
     return;
   }
 
   const cards = [];
 
-  // 1. API Account Balance / Subscription / Local Free Cards
+  // 1. API Account Balance / DSH Platform Account / Coding Plan / Subscription / Local Free Cards
   for (const acc of (data.api_accounts || [])) {
     const agentsText = (acc.agents || []).map((x) => `@${x}`).join(' · ');
-    if (acc.billing_mode === 'subscription') {
+    if (acc.billing_mode === 'subscription' || acc.billing_mode === 'coding_plan') {
       const limBuckets = acc.subscription_limits?.buckets || [];
       const barsHtml = limBuckets.map((b) => {
         const pct = b.remaining_pct ?? 0;
@@ -3316,7 +3456,7 @@ function renderAccountBalancesPanel() {
               <span class="prov-badge"><span class="prov-dot" style="background:${esc(acc.color || '#047857')};"></span>${esc(acc.provider_name)}</span>
               <span class="muted">${esc(agentsText)}</span>
             </div>
-            <span class="pill healthy">官方订阅制</span>
+            <span class="pill healthy">${acc.billing_mode === 'coding_plan' ? '编程套餐额度' : '官方订阅制'}</span>
           </div>
           ${barsHtml || '<div class="muted" style="line-height:1.6;">已通过官方 OAuth 登录，费用计入订阅等效估值（不计入按量 API 支出）</div>'}
           <div class="muted" style="font-size:11px;margin-top:auto;">${esc(acc.note || '')}</div>
@@ -3344,6 +3484,13 @@ function renderAccountBalancesPanel() {
       const sharedNote = acc.agents?.length > 1
         ? (acc.key_count > 1 ? ` · 同账户 (${acc.key_count} Key)` : ' 共用账户')
         : '';
+      const extraPills = [
+        `<span class="flat-tag">充值余额 ${esc(topStr)}</span>`,
+        `<span class="flat-tag">赠送余额 ${esc(grantStr)}</span>`,
+        Number.isFinite(acc.lifetime_cost) ? `<span class="flat-tag">累计消耗 ${sym}${Number(acc.lifetime_cost).toFixed(2)}</span>` : '',
+        Number.isFinite(acc.used_balance) ? `<span class="flat-tag">已用 ${sym}${Number(acc.used_balance).toFixed(2)}</span>` : '',
+        acc.account_label ? `<span class="flat-tag">${esc(acc.account_label)}</span>` : `<span class="flat-tag">${esc(acc.currency || 'CNY')}</span>`,
+      ].filter(Boolean).join('');
       cards.push(`
         <div class="balance-card">
           <div class="row-between">
@@ -3354,12 +3501,8 @@ function renderAccountBalancesPanel() {
             <span class="pill ${acc.is_available ? 'healthy' : 'unhealthy'}">${acc.is_available ? '账户正常' : '余额不足'}</span>
           </div>
           <div class="balance-big-val">${esc(totalStr)}</div>
-          <div class="balance-sub-pills">
-            <span class="flat-tag">充值余额 ${esc(topStr)}</span>
-            <span class="flat-tag">赠送余额 ${esc(grantStr)}</span>
-            <span class="flat-tag">${esc(acc.currency || 'CNY')}</span>
-          </div>
-          <div class="muted" style="font-size:11px;margin-top:auto;">官方接口实时查询 · ${esc(acc.host || '')} · 密钥仅内存鉴权不落盘</div>
+          <div class="balance-sub-pills">${extraPills}</div>
+          <div class="muted" style="font-size:11px;margin-top:auto;">${esc(acc.note || `官方接口实时查询 · ${acc.host || ''} · 密钥仅内存鉴权不落盘`)}</div>
         </div>
       `);
     } else {
@@ -3370,7 +3513,7 @@ function renderAccountBalancesPanel() {
               <span class="prov-badge"><span class="prov-dot" style="background:${esc(acc.color || '#475569')};"></span>${esc(acc.provider_name)}</span>
               <span class="muted">${esc(agentsText)}</span>
             </div>
-            <span class="pill">${acc.supported ? '查询失败' : '不支持直查'}</span>
+            <span class="pill">${acc.supported ? '查询失败' : '可配置直查'}</span>
           </div>
           <div class="muted" style="line-height:1.6;">${esc(acc.reason || '无法获取余额')}</div>
         </div>
@@ -3378,7 +3521,50 @@ function renderAccountBalancesPanel() {
     }
   }
 
-  // 2. Antigravity (Agy) Live Quota Card via official `agy usage --json`
+  // 2. GitHub Copilot Live Quota Card (`gh api /copilot_internal/user`)
+  const cop = data.copilot_quota;
+  if (cop?.ok && Array.isArray(cop.buckets) && cop.buckets.length > 0) {
+    const copBars = cop.buckets.map((b) => {
+      const pct = b.remaining_pct !== null ? b.remaining_pct : 100;
+      const cls = b.unlimited || pct >= 50 ? 'hi' : (pct >= 20 ? 'mid' : 'lo');
+      return `
+        <div class="quota-bucket-row">
+          <div class="quota-bucket-head">
+            <span>${esc(b.name)}</span>
+            <span>
+              ${b.reset_in ? `<span class="muted" style="margin-right:6px;">${esc(b.reset_in)}</span>` : ''}
+              <span class="quota-pct ${cls}">${b.unlimited ? '∞' : `${pct.toFixed(pct % 1 === 0 ? 0 : 1)}%`}</span>
+            </span>
+          </div>
+          <div class="quota-bar-track"><div class="quota-bar-fill ${cls}" style="width:${Math.max(0, Math.min(100, pct))}%;"></div></div>
+        </div>
+      `;
+    }).join('');
+    cards.push(`
+      <div class="balance-card">
+        <div class="row-between">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="prov-badge"><span class="prov-dot" style="background:#0969DA;"></span>GitHub Copilot (@copilot)</span>
+          </div>
+          <span class="pill healthy">${esc(cop.plan_name || 'Copilot')} 实时额度</span>
+        </div>
+        ${copBars}
+        <div class="muted" style="font-size:11px;margin-top:auto;">套餐: ${esc(cop.plan_label || 'GitHub Copilot')}${cop.reset_date ? ` · 下次重置 ${esc(cop.reset_date)}` : ''}</div>
+      </div>
+    `);
+  } else if (cop && cop.installed) {
+    cards.push(`
+      <div class="balance-card">
+        <div class="row-between">
+          <span class="prov-badge"><span class="prov-dot" style="background:#0969DA;"></span>GitHub Copilot (@copilot)</span>
+          <span class="pill">未获取</span>
+        </div>
+        <div class="muted" style="line-height:1.5;">${esc(cop.reason || '请先在终端运行 gh auth login')}</div>
+      </div>
+    `);
+  }
+
+  // 3. Antigravity (Agy) Live Quota Card via official `agy usage --json`
   const agy = data.agy_quota;
   if (agy?.ok && Array.isArray(agy.groups) && agy.groups.length > 0) {
     const groupsHtml = agy.groups.map((g) => {
@@ -3438,7 +3624,8 @@ function renderAccountBalancesPanel() {
 
 async function loadSpendLedger(quiet = false) {
   try {
-    const ledger = await api('/api/spend/ledger?days=30');
+    const daysParam = state.spendDays || '30';
+    const ledger = await api(`/api/spend/ledger?days=${encodeURIComponent(daysParam)}`);
     state.spendLedger = ledger;
     const sbBtn = $('status-spend-btn');
     const sbPill = $('sb-spend-pill');
@@ -3480,13 +3667,23 @@ function renderOpsStats() {
     const hasApi7d = days.some((d) => Number(d.api_cost_cny || 0) > 0);
     const maxDay = Math.max(0.001, ...days.map((d) => Number(hasApi7d ? (d.api_cost_cny || 0) : (d.cost_cny || 0))));
 
+    const curRange = String(state.spendDays || '30');
+    const rangeLabel = curRange === 'all' ? '全部历史' : `近 ${curRange} 天`;
+
     ledgerHtml = `
-      <div class="row-between" style="margin-bottom:10px;flex-wrap:wrap;">
+      <div class="row-between" style="margin-bottom:10px;flex-wrap:wrap;gap:8px;">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span class="pill healthy">独立直读原生日志</span>
+          <span class="pill healthy">独立直读 5 大 CLI 原生日志</span>
           ${ds ? `<span class="foot-tier ${ds.tier === 'off_peak' ? 'off-peak' : 'peak'}" title="${esc(ds.schedule)}">DeepSeek 当前: ${esc(ds.label)} (${esc(ds.bj_time)} CST)</span>` : ''}
         </div>
-        <span class="muted">更新时间 ${esc(ledger.generated_at ? new Date(ledger.generated_at).toLocaleTimeString('zh-CN', { hour12: false }) : '')}</span>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <div class="seg-control">
+            <button type="button" class="seg-btn ${curRange === '7' ? 'active' : ''}" data-spend-days="7">近 7 天</button>
+            <button type="button" class="seg-btn ${curRange === '30' ? 'active' : ''}" data-spend-days="30">近 30 天</button>
+            <button type="button" class="seg-btn ${curRange === 'all' ? 'active' : ''}" data-spend-days="all">全部历史</button>
+          </div>
+          <span class="muted">更新 ${esc(ledger.generated_at ? new Date(ledger.generated_at).toLocaleTimeString('zh-CN', { hour12: false }) : '')}</span>
+        </div>
       </div>
 
       <div class="stat-grid" style="margin-bottom:14px;">
@@ -3501,7 +3698,7 @@ function renderOpsStats() {
           <div class="muted" style="font-size:11px;margin-top:4px;">${w7.api_requests || 0} 次 API${w7.sub_equiv_cny > 0 ? ` · 订阅等效 ¥${Number(w7.sub_equiv_cny).toFixed(1)}` : ''}</div>
         </div>
         <div class="stat-card">
-          <div class="muted">近 30 天实付 API</div>
+          <div class="muted">${esc(rangeLabel)}实付 API</div>
           <div class="stat-val">¥${Number(m30.api_cost_cny || 0).toFixed(3)} <span class="muted" style="font-size:12px;">($${Number(m30.api_cost_usd || 0).toFixed(4)})</span></div>
           <div class="muted" style="font-size:11px;margin-top:4px;">${m30.api_requests || 0} 次 API · 缓存命中 ${m30.input_tokens + m30.cache_read_tokens > 0 ? Math.round((m30.cache_read_tokens / (m30.input_tokens + m30.cache_read_tokens)) * 100) : 0}%${m30.sub_equiv_cny > 0 ? ` · 订阅等效 ¥${Number(m30.sub_equiv_cny).toFixed(0)}` : ''}</div>
         </div>
@@ -3530,23 +3727,28 @@ function renderOpsStats() {
           </div>
         </div>
         <div class="ops-card" style="margin-bottom:0;">
-          <div class="section-label" style="margin-bottom:10px;">按本机 CLI 来源拆解（30 天）</div>
-          <div style="display:flex;flex-direction:column;gap:12px;">
+          <div class="section-label" style="margin-bottom:10px;">按本机 CLI 来源拆解（${esc(rangeLabel)} · 5 大 CLI 全覆盖）</div>
+          <div style="display:flex;flex-direction:column;gap:11px;">
             ${(() => {
-              const maxReqs = Math.max(1, ...['claude', 'codex', 'agy'].map((k) => Number(ledger.by_source?.[k]?.requests || 0)));
-              return ['claude', 'codex', 'agy'].map((src) => {
+              const sources = ['claude', 'codex', 'agy', 'copilot', 'dsh'];
+              const maxReqs = Math.max(1, ...sources.map((k) => Number(ledger.by_source?.[k]?.requests || 0)));
+              return sources.map((src) => {
                 const b = ledger.by_source?.[src] || {};
                 const mk = modelKey(src);
                 const isSub = Boolean(b.is_subscription);
                 const pct = Math.max(b.requests ? 4 : 0, Math.round(((b.requests || 0) / maxReqs) * 100));
+                const premNote = src === 'copilot' && b.premium_requests > 0 ? ` · ${b.premium_requests} 高级次` : '';
+                const histHint = (!b.requests && b.all_time_requests > 0)
+                  ? ` <span class="muted">(历史共 ${b.all_time_requests} 次 · ¥${Number(b.all_time_cost_cny || 0).toFixed(3)})</span>`
+                  : '';
                 return `
                   <div>
                     <div class="row-between" style="font-size:12px;">
-                      <div style="display:flex;align-items:center;gap:7px;">
+                      <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
                         <div class="mini-avatar av-${mk}">${avatarGlyph(mk)}</div>
                         <strong>@${esc(src)}</strong>
                         <span class="flat-tag" style="font-size:10px;padding:1px 5px;">${isSub ? '订阅制' : '按量 API'}</span>
-                        <span class="muted">${b.requests || 0} 次</span>
+                        <span class="muted">${b.requests || 0} 次${esc(premNote)}</span>${histHint}
                       </div>
                       <span class="ledger-num">${isSub ? '<span class="muted">等效 </span>' : ''}<strong>¥${Number(b.cost_cny || 0).toFixed(3)}</strong> <span class="muted">($${Number(b.cost_usd || 0).toFixed(4)})</span></span>
                     </div>
@@ -3631,7 +3833,7 @@ async function loadUnifiedSessions(quiet = false) {
     const c = state.unifiedSessions?.counts;
     const pill = $('sb-sessions-pill');
     if (pill && c) {
-      pill.textContent = String((c.claude || 0) + (c.codex || 0) + (c.agy || 0));
+      pill.textContent = String((c.claude || 0) + (c.codex || 0) + (c.agy || 0) + (c.copilot || 0) + (c.dsh || 0));
     }
     if (el && state.view === 'sessions') renderUnifiedSessions();
   } catch (err) {
@@ -3642,9 +3844,9 @@ async function loadUnifiedSessions(quiet = false) {
 function renderUnifiedSessions() {
   const el = $('ops-sessions');
   if (!el) return;
-  const data = state.unifiedSessions || { total: 0, counts: { claude: 0, codex: 0, agy: 0 }, sessions: [] };
-  const c = data.counts || { claude: 0, codex: 0, agy: 0 };
-  const allCnt = (c.claude || 0) + (c.codex || 0) + (c.agy || 0);
+  const data = state.unifiedSessions || { total: 0, counts: { claude: 0, codex: 0, agy: 0, copilot: 0, dsh: 0 }, sessions: [] };
+  const c = data.counts || { claude: 0, codex: 0, agy: 0, copilot: 0, dsh: 0 };
+  const allCnt = (c.claude || 0) + (c.codex || 0) + (c.agy || 0) + (c.copilot || 0) + (c.dsh || 0);
 
   el.innerHTML = `
     <div class="sessions-toolbar">
@@ -3653,6 +3855,8 @@ function renderUnifiedSessions() {
         <button type="button" class="seg-btn ${state.sessionsFilter === 'claude' ? 'active' : ''}" data-sess-filter="claude">Claude (${c.claude || 0})</button>
         <button type="button" class="seg-btn ${state.sessionsFilter === 'codex' ? 'active' : ''}" data-sess-filter="codex">Codex (${c.codex || 0})</button>
         <button type="button" class="seg-btn ${state.sessionsFilter === 'agy' ? 'active' : ''}" data-sess-filter="agy">Agy (${c.agy || 0})</button>
+        <button type="button" class="seg-btn ${state.sessionsFilter === 'copilot' ? 'active' : ''}" data-sess-filter="copilot">Copilot (${c.copilot || 0})</button>
+        <button type="button" class="seg-btn ${state.sessionsFilter === 'dsh' ? 'active' : ''}" data-sess-filter="dsh">DSH (${c.dsh || 0})</button>
       </div>
       <div style="display:flex;gap:8px;align-items:center;">
         <div class="search-box" style="width:230px;">
@@ -4105,8 +4309,12 @@ function syncMentionToolbar() {
   const { tokens } = parseLeadingInputMentions(input.value);
   const isAll = tokens.includes('all');
   $('btn-mention-default')?.classList.toggle('active', tokens.length === 0);
+  const enabledIds = new Set((state.room?.participants || []).filter((p) => p.enabled).map((p) => p.agent_id.toLowerCase()));
   document.querySelectorAll('[data-mention-toggle]').forEach((btn) => {
-    btn.classList.toggle('active', !isAll && tokens.includes(btn.dataset.mentionToggle.toLowerCase()));
+    const aid = btn.dataset.mentionToggle.toLowerCase();
+    const visible = enabledIds.size === 0 ? !['copilot', 'dsh'].includes(aid) : enabledIds.has(aid);
+    btn.classList.toggle('hidden', !visible);
+    btn.classList.toggle('active', !isAll && tokens.includes(aid));
   });
   document.querySelectorAll('[data-mention-all]').forEach((btn) => {
     btn.classList.toggle('active', isAll);
@@ -4252,7 +4460,7 @@ function connectSse() {
   };
 
   const durable = [
-    'room.message', 'project.created', 'project.updated', 'project.roles_updated', 'project.deleted',
+    'room.message', 'project.created', 'project.updated', 'project.roles_updated', 'project.milestones_updated', 'project.deleted',
     'task.created', 'task.started', 'task.completed', 'task.failed',
     'task.canceled', 'approval.requested', 'approval.approved', 'approval.rejected',
     'patch.approval_requested', 'patch.applied', 'patch.rejected', 'patch.rolled_back',
@@ -4262,7 +4470,7 @@ function connectSse() {
     es.addEventListener(name, (msg) => {
       const ev = JSON.parse(msg.data);
       appendEvent(ev);
-      if (name === 'project.created' || name === 'project.updated' || name === 'project.roles_updated' || name === 'project.deleted') {
+      if (name === 'project.created' || name === 'project.updated' || name === 'project.roles_updated' || name === 'project.milestones_updated' || name === 'project.deleted') {
         loadRoomsQuietly();
         if (name === 'project.deleted') {
           if (state.room?.project_id && ev.payload?.project_id === state.room.project_id) {
@@ -4271,8 +4479,20 @@ function connectSse() {
           }
         } else if (state.room?.project_id && ev.payload?.project_id === state.room.project_id) {
           loadCurrentRoom().catch(() => {});
+          if (name === 'project.milestones_updated' && state.activeCharterProjectId === ev.payload?.project_id && !$('project-charter-modal').classList.contains('hidden')) {
+            api(`/api/projects/${ev.payload.project_id}/milestones`).then((r) => {
+              state.activeMilestones = r.milestones || [];
+              renderMilestonesBoard();
+            }).catch(() => {});
+          }
           if (ev.actor_id && ev.actor_id !== 'user') {
-            toast(name === 'project.roles_updated' ? `@${ev.actor_id} 已更新并锁定项目分工` : `@${ev.actor_id} 已更新项目章程`);
+            toast(
+              name === 'project.roles_updated'
+                ? `@${ev.actor_id} 已更新并锁定项目分工`
+                : name === 'project.milestones_updated'
+                  ? `@${ev.actor_id} 已更新项目里程碑任务板`
+                  : `@${ev.actor_id} 已更新项目章程`
+            );
           }
         }
         return;
@@ -4455,6 +4675,64 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  const charterTabBtn = t.closest('[data-charter-tab]');
+  if (charterTabBtn) {
+    switchCharterModalTab(charterTabBtn.dataset.charterTab);
+    return;
+  }
+
+  const msApproveBtn = t.closest('[data-ms-approve]');
+  if (msApproveBtn && state.activeCharterProjectId) {
+    const mid = msApproveBtn.dataset.msApprove;
+    try {
+      const res = await api(`/api/projects/${state.activeCharterProjectId}/milestones/${mid}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'done', evidence: '用户已实机验收通过' }),
+      });
+      state.activeMilestones = res.milestones || [];
+      renderMilestonesBoard();
+      await loadRoomsQuietly();
+      await loadCurrentRoom();
+      toast('里程碑已标记为验收通过 ✓');
+    } catch (err) { toast(`操作失败: ${err.message}`, 'err'); }
+    return;
+  }
+
+  const msDispatchBtn = t.closest('[data-ms-dispatch]');
+  if (msDispatchBtn) {
+    const mid = msDispatchBtn.dataset.msDispatch;
+    const item = (state.activeMilestones || []).find((m) => m.milestone_id === mid);
+    if (item) {
+      $('project-charter-modal').classList.add('hidden');
+      const target = item.owner_agent_id ? `@${item.owner_agent_id} ` : '';
+      const ph = item.phase ? `[${item.phase}] ` : '';
+      const acc = item.acceptance_criteria ? `；验收标准：${item.acceptance_criteria}` : '';
+      const inp = $('chat-input');
+      if (inp) {
+        inp.value = `${target}请开始推进里程碑「${ph}${item.title}」${acc}。完成后请更新里程碑状态并附上验证结果。`;
+        syncMentionToolbar();
+        autoResizeInput();
+        inp.focus();
+      }
+      toast('已填入派工指令，按回车即可发送');
+    }
+    return;
+  }
+
+  const msDelBtn = t.closest('[data-ms-delete]');
+  if (msDelBtn && state.activeCharterProjectId) {
+    const mid = msDelBtn.dataset.msDelete;
+    try {
+      const res = await api(`/api/projects/${state.activeCharterProjectId}/milestones/${mid}`, { method: 'DELETE' });
+      state.activeMilestones = res.milestones || [];
+      renderMilestonesBoard();
+      await loadRoomsQuietly();
+      await loadCurrentRoom();
+      toast('已删除里程碑');
+    } catch (err) { toast(`删除失败: ${err.message}`, 'err'); }
+    return;
+  }
+
   const chPresetBtn = t.closest('[data-ch-preset]');
   if (chPresetBtn) {
     const presets = {
@@ -4518,6 +4796,9 @@ document.addEventListener('click', async (e) => {
     toast(enabled ? `已启用 @${aid}` : `已静音 @${aid}`);
     await loadRooms();
     if (state.view === 'settings') renderSettingsView();
+    loadSpendLedger(true).catch(() => {});
+    loadAccountBalances(false, true).catch(() => {});
+    loadUnifiedSessions(true).catch(() => {});
     return;
   }
 
@@ -4733,6 +5014,13 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  const spendDaysBtn = t.closest('[data-spend-days]');
+  if (spendDaysBtn) {
+    state.spendDays = spendDaysBtn.dataset.spendDays;
+    loadSpendLedger(false);
+    return;
+  }
+
   const sessFilterBtn = t.closest('[data-sess-filter]');
   if (sessFilterBtn) {
     state.sessionsFilter = sessFilterBtn.dataset.sessFilter;
@@ -4748,6 +5036,51 @@ document.addEventListener('click', async (e) => {
   if (impSessBtn) { importSessionToGroupChat(impSessBtn.dataset.importSession); return; }
 
   if (t.closest('[data-open-custom-pricing]')) { openCustomPricingModal(); return; }
+  if (t.closest('[data-open-custom-balance]')) { openCustomBalanceModal(); return; }
+
+  const cbPresetBtn = t.closest('[data-cb-preset]');
+  if (cbPresetBtn) {
+    const p = cbPresetBtn.dataset.cbPreset;
+    if (p === 'newapi') {
+      $('cb-header').value = 'Authorization';
+      $('cb-prefix').value = 'Bearer ';
+      $('cb-bal-path').value = 'data.total_available';
+      $('cb-used-path').value = 'data.total_used';
+      $('cb-divisor').value = '500000';
+      $('cb-currency').value = 'CNY';
+    } else if (p === 'deepseek') {
+      $('cb-header').value = 'Authorization';
+      $('cb-prefix').value = 'Bearer ';
+      $('cb-bal-path').value = 'balance_infos.0.total_balance';
+      $('cb-used-path').value = '';
+      $('cb-divisor').value = '1';
+      $('cb-currency').value = 'CNY';
+    } else if (p === 'siliconflow') {
+      $('cb-header').value = 'Authorization';
+      $('cb-prefix').value = 'Bearer ';
+      $('cb-bal-path').value = 'data.totalBalance';
+      $('cb-used-path').value = '';
+      $('cb-divisor').value = '1';
+      $('cb-currency').value = 'CNY';
+    }
+    return;
+  }
+
+  const delCbBtn = t.closest('[data-del-custom-balance]');
+  if (delCbBtn) {
+    const aid = delCbBtn.dataset.delCustomBalance;
+    try {
+      const res = await api('/api/pricing/overrides', {
+        method: 'PUT',
+        body: JSON.stringify({ custom_balance_queries: { [aid]: null } }),
+      });
+      if (state.discovery) state.discovery.pricing = res.pricing;
+      renderCustomBalanceList();
+      loadAccountBalances(true, false).catch(() => {});
+      toast(`已移除 @${aid} 的自定义余额接口`);
+    } catch (err) { toast(`移除失败: ${err.message}`, 'err'); }
+    return;
+  }
 
   const delCustomModelBtn = t.closest('[data-del-custom-model]');
   if (delCustomModelBtn) {
@@ -5076,6 +5409,20 @@ document.addEventListener('change', (e) => {
     toast(`已切换本机字体：${t.value}`);
     return;
   }
+  if (t.dataset.msStatus && state.activeCharterProjectId) {
+    const mid = t.dataset.msStatus;
+    const nextStatus = t.value;
+    api(`/api/projects/${state.activeCharterProjectId}/milestones/${mid}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: nextStatus }),
+    }).then(async (res) => {
+      state.activeMilestones = res.milestones || [];
+      renderMilestonesBoard();
+      await loadRoomsQuietly();
+      await loadCurrentRoom();
+    }).catch((err) => toast(`更新状态失败: ${err.message}`, 'err'));
+    return;
+  }
   if (t.dataset.familyAgent) setAgentFamily(t.dataset.familyAgent, t.value);
   else if (t.dataset.modelAgent) setAgentRuntime(t.dataset.modelAgent, t.value, undefined);
   else if (t.dataset.toggleAutocheck !== undefined) {
@@ -5211,6 +5558,66 @@ $('session-preview-import').addEventListener('click', () => {
 
 $('custom-pricing-close').addEventListener('click', () => $('custom-pricing-modal').classList.add('hidden'));
 $('custom-pricing-cancel').addEventListener('click', () => $('custom-pricing-modal').classList.add('hidden'));
+
+function openCustomBalanceModal() {
+  renderCustomBalanceList();
+  $('custom-balance-modal').classList.remove('hidden');
+}
+
+function renderCustomBalanceList() {
+  const listEl = $('custom-balance-list');
+  if (!listEl) return;
+  const map = state.discovery?.pricing?.overrides?.custom_balance_queries || {};
+  const entries = Object.entries(map).filter(([, v]) => v && v.url);
+  if (entries.length === 0) {
+    listEl.innerHTML = '<div class="muted" style="padding:6px 2px;">暂未配置自定义余额接口（当前所有主流服务商、DSH、Copilot、Agy 与 NewAPI 中转站均已自动内置）</div>';
+    return;
+  }
+  listEl.innerHTML = entries.map(([aid, cfg]) => `
+    <div class="role-row-card" style="padding:8px 11px;">
+      <div class="row-between">
+        <strong>@${esc(aid)} · ${esc(cfg.label || '自定义接口')}</strong>
+        <button type="button" class="btn-ghost-xs" style="color:var(--err);" data-del-custom-balance="${esc(aid)}">移除</button>
+      </div>
+      <div class="muted" style="font-family:var(--mono);font-size:11px;word-break:break-all;">
+        ${esc(cfg.url)} · 路径: ${esc(cfg.balance_path)} (÷${esc(cfg.divisor || 1)} ${esc(cfg.currency || 'CNY')})
+      </div>
+    </div>
+  `).join('');
+}
+
+$('custom-balance-close').addEventListener('click', () => $('custom-balance-modal').classList.add('hidden'));
+$('custom-balance-cancel').addEventListener('click', () => $('custom-balance-modal').classList.add('hidden'));
+$('custom-balance-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const aid = $('cb-agent').value;
+  const urlVal = $('cb-url').value.trim();
+  if (!aid || !urlVal) return;
+  try {
+    const res = await api('/api/pricing/overrides', {
+      method: 'PUT',
+      body: JSON.stringify({
+        custom_balance_queries: {
+          [aid]: {
+            enabled: true,
+            label: $('cb-label').value.trim(),
+            url: urlVal,
+            auth_header: $('cb-header').value.trim() || 'Authorization',
+            auth_prefix: $('cb-prefix').value,
+            balance_path: $('cb-bal-path').value.trim() || 'data.total_available',
+            used_path: $('cb-used-path').value.trim(),
+            currency: $('cb-currency').value || 'CNY',
+            divisor: Number($('cb-divisor').value) || 1,
+          },
+        },
+      }),
+    });
+    if (state.discovery) state.discovery.pricing = res.pricing;
+    renderCustomBalanceList();
+    await loadAccountBalances(true, false);
+    toast(`已保存 @${aid} 自定义余额接口并刷新查询`);
+  } catch (err) { toast(`保存失败: ${err.message}`, 'err'); }
+});
 $('custom-pricing-add-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const mid = $('cp-model-id').value.trim().toLowerCase();
@@ -5358,10 +5765,23 @@ $('chat-input').addEventListener('paste', async (e) => {
 $('btn-attach-file').addEventListener('click', async () => {
   if (isElectron && window.agentHubDesktop?.pickFiles) {
     const picked = await window.agentHubDesktop.pickFiles(state.room?.workspace_dir || undefined);
-    for (const f of picked || []) addLocalFileRef(f.path, f.name, f.size);
+    for (const f of picked || []) addLocalFileRef(f.path, f.name, f.size, 'file');
     if (picked?.length) toast(`已附加 ${picked.length} 个本地文件`);
   } else {
     $('hidden-file-input').click();
+  }
+});
+$('btn-attach-folder')?.addEventListener('click', async () => {
+  if (isElectron && window.agentHubDesktop?.pickFolders) {
+    const picked = await window.agentHubDesktop.pickFolders(state.room?.workspace_dir || undefined);
+    for (const d of picked || []) addLocalFileRef(d.path, d.name, 0, 'folder');
+    if (picked?.length) toast(`已引用 ${picked.length} 个本地文件夹`);
+  } else {
+    const manual = window.prompt('输入要引用的本地 Windows 文件夹路径：', state.room?.workspace_dir || '');
+    if (manual && manual.trim()) {
+      addLocalFileRef(manual.trim(), null, 0, 'folder');
+      toast('已引用本地文件夹');
+    }
   }
 });
 $('hidden-file-input').addEventListener('change', async (e) => {
@@ -5371,7 +5791,7 @@ $('hidden-file-input').addEventListener('change', async (e) => {
   e.target.value = '';
 });
 
-// Drag & Drop files onto Composer
+// Drag & Drop local folders and files onto Composer
 const dropzone = $('composer-dropzone');
 dropzone.addEventListener('dragover', (e) => { e.preventDefault(); $('drop-overlay').classList.remove('hidden'); });
 dropzone.addEventListener('dragleave', (e) => {
@@ -5380,7 +5800,33 @@ dropzone.addEventListener('dragleave', (e) => {
 dropzone.addEventListener('drop', async (e) => {
   e.preventDefault();
   $('drop-overlay').classList.add('hidden');
-  for (const file of Array.from(e.dataTransfer?.files || [])) {
+  const files = Array.from(e.dataTransfer?.files || []);
+  if (files.length === 0) return;
+
+  if (isElectron && window.agentHubDesktop?.getPathForFile && window.agentHubDesktop?.inspectPaths) {
+    const nativePaths = files.map((f) => window.agentHubDesktop.getPathForFile(f)).filter(Boolean);
+    if (nativePaths.length > 0) {
+      try {
+        const inspected = await window.agentHubDesktop.inspectPaths(nativePaths);
+        let dirCnt = 0;
+        let fileCnt = 0;
+        for (const item of inspected || []) {
+          addLocalFileRef(item.path, item.name, item.size, item.kind);
+          if (item.kind === 'folder') dirCnt += 1;
+          else fileCnt += 1;
+        }
+        if (dirCnt || fileCnt) {
+          const parts = [];
+          if (dirCnt) parts.push(`${dirCnt} 个文件夹`);
+          if (fileCnt) parts.push(`${fileCnt} 个文件`);
+          toast(`已引用 ${parts.join('、')}`);
+          return;
+        }
+      } catch { /* fallback below */ }
+    }
+  }
+
+  for (const file of files) {
     try { await uploadBrowserFile(file); } catch (err) { toast(err.message, 'err'); }
   }
 });
@@ -5594,7 +6040,46 @@ $('new-project-form').addEventListener('submit', async (e) => {
 });
 
 $('btn-open-project-charter').addEventListener('click', () => {
-  if (state.room?.project_id) openProjectCharterModal(state.room.project_id);
+  if (state.room?.project_id) openProjectCharterModal(state.room.project_id, 'charter');
+});
+$('btn-open-project-milestones')?.addEventListener('click', () => {
+  if (state.room?.project_id) openProjectCharterModal(state.room.project_id, 'milestones');
+});
+$('ms-add-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!state.activeCharterProjectId) return;
+  const title = $('ms-in-title')?.value?.trim();
+  if (!title) return;
+  try {
+    const res = await api(`/api/projects/${state.activeCharterProjectId}/milestones`, {
+      method: 'POST',
+      body: JSON.stringify({
+        phase: $('ms-in-phase')?.value?.trim() || '',
+        title,
+        owner_agent_id: $('ms-in-owner')?.value || '',
+        acceptance_criteria: $('ms-in-acc')?.value?.trim() || '',
+        status: 'todo',
+      }),
+    });
+    state.activeMilestones = res.milestones || [];
+    $('ms-in-title').value = '';
+    $('ms-in-acc').value = '';
+    renderMilestonesBoard();
+    await loadRoomsQuietly();
+    await loadCurrentRoom();
+    toast('已添加里程碑');
+  } catch (err) { toast(`添加失败: ${err.message}`, 'err'); }
+});
+$('btn-ai-plan-milestones')?.addEventListener('click', async () => {
+  $('project-charter-modal').classList.add('hidden');
+  if (!state.currentRoomId) return;
+  if (isRoomGenerating()) { toast('当前有成员正在回复中，请稍候'); return; }
+  try {
+    await sendPromptNow(
+      '请作为本群 #1 负责人，结合当前项目章程、分工与讨论，立即调用 `gateway_manage_milestones` 工具（或附 `<<MILESTONES>>` 指令）拆解出 5~8 个分阶段、可实机验收的里程碑清单（明确 phase、title、owner_agent_id、acceptance_criteria，按 M1/M2/M3 递进排序）。'
+    );
+    toast('已派发主控自动拆解并写入里程碑任务板');
+  } catch (err) { toast(`触发失败: ${err.message}`, 'err'); }
 });
 $('btn-relay-thread').addEventListener('click', () => {
   if (state.room?.project_id) createRelayThreadNow(state.room.project_id, state.currentRoomId);

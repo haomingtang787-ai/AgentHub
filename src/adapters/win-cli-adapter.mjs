@@ -144,6 +144,21 @@ export class WinCliAdapter {
     const promptText = this.buildPromptText({ task, contextPack });
 
     const effectiveWorkDir = task.input_payload?.workspace_dir || agentCard.location?.working_dir || this.config.workspace_root;
+    const rawExtraDirs = Array.isArray(task.input_payload?.extra_dirs) ? task.input_payload.extra_dirs : [];
+    const extraDirs = [];
+    const seenExtra = new Set([path.win32.resolve(effectiveWorkDir).toLowerCase()]);
+    for (const d of rawExtraDirs.slice(0, 8)) {
+      if (!d || typeof d !== 'string') continue;
+      const resolved = path.win32.resolve(d);
+      const key = resolved.toLowerCase();
+      if (seenExtra.has(key)) continue;
+      try {
+        if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+          seenExtra.add(key);
+          extraDirs.push(resolved);
+        }
+      } catch { /* ignore */ }
+    }
     const permMode = ['review', 'auto', 'turbo'].includes(task.input_payload?.permission_mode)
       ? task.input_payload.permission_mode
       : 'auto';
@@ -206,6 +221,7 @@ export class WinCliAdapter {
         '--no-session-persistence',
         '--mcp-config', mcpConfigFile,
         ...claudePermArgs,
+        ...extraDirs.flatMap((d) => ['--add-dir', d]),
       ];
       if (modelOverride) args.push('--model', modelOverride);
       if (effortLevel && ['low', 'medium', 'high', 'xhigh', 'max'].includes(effortLevel)) {
@@ -235,6 +251,7 @@ export class WinCliAdapter {
         '--ephemeral',
         ...codexPermArgs,
         '-C', effectiveWorkDir,
+        ...extraDirs.flatMap((d) => ['--add-dir', d]),
         '-o', outputFile,
         '-c', `mcp_servers.local_agent_gateway.command=${tomlStr(process.execPath)}`,
         '-c', `mcp_servers.local_agent_gateway.args=[${tomlStr(stdioBridgePath)}]`,
@@ -270,6 +287,7 @@ export class WinCliAdapter {
         '--no-server',
         ...agyPermArgs,
         '--add-dir', effectiveWorkDir,
+        ...extraDirs.flatMap((d) => ['--add-dir', d]),
       ];
       // Agy model IDs (e.g. gemini-4-neon-high / claude-opus-5-5-low) already bake their thinking level;
       // passing both --model and --effort causes agy.exe to reject with a conflict error.
@@ -288,12 +306,38 @@ export class WinCliAdapter {
     if (protocol === 'copilot-cli') {
       // Pass concise directive in -p and full context via stdin (Copilot treats piped stdin as context)
       const shortPrompt = String(task.goal || 'Please answer the request provided via stdin.').slice(0, 600);
+      const copilotPermArgs = permMode === 'turbo'
+        ? ['--allow-all']
+        : permMode === 'auto'
+          ? ['--allow-all-tools']
+          : [];
       const args = [
         ...baseArgs,
+        '-C', effectiveWorkDir,
+        ...extraDirs.flatMap((d) => ['--add-dir', d]),
+        ...copilotPermArgs,
+        ...(modelOverride ? ['--model', modelOverride] : []),
         '-p', shortPrompt,
         '--output-format', 'json',
         '--silent',
-        '--disable-builtin-mcps',
+      ];
+      return { executable: exe, args, stdinText: promptText, outputFile: null, protocol, cwd: effectiveWorkDir };
+    }
+
+    if (protocol === 'dsh-cli') {
+      const dshPerm = permMode === 'review'
+        ? 'read-only'
+        : permMode === 'turbo'
+          ? 'danger-full-access'
+          : 'workspace-write';
+      const args = [
+        ...baseArgs,
+        '--profile', 'headless',
+        '--json',
+        '--permission-mode', dshPerm,
+        '--approval-policy', 'never',
+        ...extraDirs.flatMap((d) => ['--add-dir', d]),
+        '-',
       ];
       return { executable: exe, args, stdinText: promptText, outputFile: null, protocol, cwd: effectiveWorkDir };
     }
@@ -526,6 +570,48 @@ export class WinCliAdapter {
         data: { reply: replyText, usage: resultLine?.usage || null },
         artifacts: [],
         exitCode: effectiveExit,
+        durationMs,
+        stdoutText,
+        stderrText,
+      };
+    }
+
+    if (protocol === 'dsh-cli') {
+      const finalLine = [...jsonLines].reverse().find((o) => o.type === 'final');
+      const errObj = finalLine?.reason?.kind === 'error'
+        ? finalLine.reason.error
+        : [...jsonLines].reverse().find((o) => o.reason?.kind === 'error')?.reason?.error;
+      const replyText = String(finalLine?.text ?? '').trim() || String(streamedText || '').trim();
+      if ((errObj || exitCode !== 0) && !replyText) {
+        return {
+          outcome: 'failed',
+          errorCode: errObj?.code || 'DSH_CLI_ERROR',
+          category: 'transient',
+          retryable: false,
+          message: String(errObj?.message || stderrText || `dsh exited with code ${exitCode}`).slice(0, 800),
+          exitCode,
+          durationMs,
+          stdoutText,
+          stderrText,
+        };
+      }
+      const rawUsage = finalLine?.usage || null;
+      const usage = rawUsage
+        ? {
+            input_tokens: rawUsage.input_tokens ?? rawUsage.prompt_tokens ?? 0,
+            cache_read_tokens: rawUsage.cache_read_tokens ?? rawUsage.prompt_cache_hit_tokens ?? 0,
+            output_tokens: rawUsage.output_tokens ?? rawUsage.completion_tokens ?? 0,
+            input_token_semantics: 'openai',
+          }
+        : null;
+      return {
+        outcome: 'completed',
+        summary: `DSH replied (${replyText.length} chars, ${durationMs}ms)`,
+        replyText,
+        usage,
+        data: { reply: replyText, session_id: finalLine?.sessionId || null, usage },
+        artifacts: [],
+        exitCode,
         durationMs,
         stdoutText,
         stderrText,
@@ -859,6 +945,9 @@ export class WinCliAdapter {
         if (name === 'gateway_update_project_charter') {
           return { status: '正在更新项目章程（目标/技术栈/边界）...', step: '📌 更新项目章程契约', touchedFile: null };
         }
+        if (name === 'gateway_manage_milestones') {
+          return { status: '正在更新项目里程碑任务板...', step: '☑ 更新里程碑任务板', touchedFile: null };
+        }
         if (name === 'Skill') {
           const sk = inputObj?.skill || inputObj?.name || '';
           const label = sk ? `调用原生 Skill /${sk}` : '调用原生 Skill';
@@ -950,6 +1039,29 @@ export class WinCliAdapter {
                 const desc = describeAgyStep(su.tool_name || su.step_type);
                 onStream?.({ statusText: desc, step: desc.replace(/正在|\.\.\./g, '') });
               }
+            }
+          } else if (invocation.protocol === 'dsh-cli') {
+            if (parsed.type === 'session') {
+              onStream?.({ statusText: '已连接 DeepSeek Harness，准备思考...' });
+            } else if (parsed.type === 'status') {
+              if (parsed.phase === 'turn_start' || parsed.phase === 'step_start') {
+                onStream?.({ statusText: '正在思考与处理...' });
+              } else if (parsed.reason?.kind === 'error' && parsed.reason?.error?.message) {
+                onStream?.({ statusText: `异常：${String(parsed.reason.error.message).slice(0, 72)}` });
+              }
+            } else if (typeof parsed.delta === 'string' && parsed.delta.length > 0) {
+              agyStreamedText += parsed.delta;
+              extendDeadline(90000);
+              const speed = markFirstToken(parsed.delta, false);
+              onStream?.({ delta: parsed.delta, statusText: '正在输出...', ttftMs: speed.ttftMs, liveTokPerSec: speed.liveTokPerSec });
+            } else if (typeof parsed.text_delta === 'string' && parsed.text_delta.length > 0) {
+              agyStreamedText += parsed.text_delta;
+              extendDeadline(90000);
+              const speed = markFirstToken(parsed.text_delta, false);
+              onStream?.({ delta: parsed.text_delta, statusText: '正在输出...', ttftMs: speed.ttftMs, liveTokPerSec: speed.liveTokPerSec });
+            } else if (parsed.type === 'tool_start' || parsed.type === 'tool_call') {
+              const tn = parsed.toolName || parsed.name || '工具';
+              onStream?.({ statusText: `正在调用 ${tn}...`, step: `⚙ ${tn}` });
             }
           } else if (invocation.protocol === 'codex-cli') {
             if (parsed.type === 'thread.started') {

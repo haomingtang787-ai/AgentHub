@@ -39,7 +39,7 @@ export class ProjectService {
     this.logger = logger;
   }
 
-  hydrateProject(row, prefetchedRoles = null, roomCount = null) {
+  hydrateProject(row, prefetchedRoles = null, roomCount = null, prefetchedMilestones = null) {
     if (!row) return null;
     const roleRows = prefetchedRoles ?? this.db.prepare(`
       SELECT pr.*, a.name, a.health_status, a.role
@@ -52,6 +52,12 @@ export class ProjectService {
     const cnt = roomCount !== null
       ? roomCount
       : Number(this.db.prepare('SELECT COUNT(*) AS cnt FROM rooms WHERE project_id = ?').get(row.project_id)?.cnt || 0);
+
+    const msRows = prefetchedMilestones ?? this.listMilestones(row.project_id);
+    const msSummary = { total: msRows.length, done: 0, in_progress: 0, in_review: 0, todo: 0, blocked: 0 };
+    for (const m of msRows) {
+      if (msSummary[m.status] !== undefined) msSummary[m.status] += 1;
+    }
 
     return {
       project_id: row.project_id,
@@ -76,10 +82,25 @@ export class ProjectService {
         responsibilities: r.responsibilities || '',
         updated_at: r.updated_at,
       })),
+      milestones: msRows,
+      milestone_summary: msSummary,
       room_count: cnt,
       created_at: row.created_at,
       updated_at: row.updated_at,
     };
+  }
+
+  listMilestones(projectId) {
+    if (!projectId) return [];
+    try {
+      return this.db.prepare(`
+        SELECT * FROM project_milestones
+        WHERE project_id = ?
+        ORDER BY seq_no ASC, created_at ASC
+      `).all(projectId);
+    } catch {
+      return [];
+    }
   }
 
   listProjects() {
@@ -104,7 +125,26 @@ export class ProjectService {
     `).all();
     const cntByProj = new Map(cntRows.map((r) => [r.project_id, Number(r.cnt || 0)]));
 
-    return rows.map((p) => this.hydrateProject(p, rolesByProj.get(p.project_id) || [], cntByProj.get(p.project_id) || 0));
+    const msByProj = new Map();
+    try {
+      const allMs = this.db.prepare(`
+        SELECT * FROM project_milestones ORDER BY project_id ASC, seq_no ASC, created_at ASC
+      `).all();
+      for (const m of allMs) {
+        let arr = msByProj.get(m.project_id);
+        if (!arr) { arr = []; msByProj.set(m.project_id, arr); }
+        arr.push(m);
+      }
+    } catch { /* table pending migration */ }
+
+    return rows.map((p) =>
+      this.hydrateProject(
+        p,
+        rolesByProj.get(p.project_id) || [],
+        cntByProj.get(p.project_id) || 0,
+        msByProj.get(p.project_id) || []
+      )
+    );
   }
 
   getProject(projectId) {
@@ -123,13 +163,14 @@ export class ProjectService {
     return enabledAgents.map((a, idx) => {
       const hit = byId.get(a.agent_id.toLowerCase());
       const defaultRank = a.card?.metadata?.priority_rank ?? (idx + 1);
+      const defaultEnabled = a.card?.metadata?.default_room_enabled !== false;
       return {
         agent_id: a.agent_id,
         priority_rank: Number(hit?.priority_rank) || defaultRank,
-        enabled: hit?.enabled !== undefined ? Boolean(hit.enabled) : true,
+        enabled: hit?.enabled !== undefined ? Boolean(hit.enabled) : defaultEnabled,
         role_title: hit?.role_title !== undefined
           ? String(hit.role_title).trim().slice(0, 60)
-          : (preset === 'blank' ? '待协商分工' : (a.card?.metadata?.group_role_hint || a.role)),
+          : (!defaultEnabled ? '可选辅助' : (preset === 'blank' ? '待协商分工' : (a.card?.metadata?.group_role_hint || a.role))),
         ownership_paths: String(hit?.ownership_paths || '').trim().slice(0, 240),
         responsibilities: String(hit?.responsibilities || '').trim().slice(0, 300),
       };
@@ -391,6 +432,11 @@ export class ProjectService {
       .filter((r) => r.enabled)
       .map((r) => `#${r.priority_rank} @${r.agent_id}（${r.role_title || '待分工'}${r.ownership_paths ? ` · 目录: ${r.ownership_paths}` : ''}）`)
       .join(' / ');
+    const activeMs = (refreshedProj.milestones || [])
+      .filter((m) => m.status !== 'done')
+      .slice(0, 3)
+      .map((m) => `[${m.phase || `#${m.seq_no}`}] ${m.title}${m.owner_agent_id ? ` (@${m.owner_agent_id})` : ''}`)
+      .join('；');
 
     this.roomService.appendRoomMessage({
       roomId: room.room_id,
@@ -399,15 +445,120 @@ export class ProjectService {
       senderId: 'project_hub',
       kind: 'chat',
       content: [
-        `已开启项目「**${refreshedProj.name}**」下的全新干净对话（上下文已重置，自动继承项目章程与固定分工）：`,
+        `已开启项目「**${refreshedProj.name}**」下的全新干净对话（上下文已重置，自动继承项目章程、固定分工与未完成里程碑）：`,
         refreshedProj.charter.stage ? `- **当前阶段**：${refreshedProj.charter.stage}` : '',
         refreshedProj.charter.goal ? `- **项目目标**：${refreshedProj.charter.goal}` : '',
         roleSummary ? `- **固定分工**：${roleSummary}` : '',
+        activeMs ? `- **当前待推进里程碑**：${activeMs}` : '',
         distilled ? `- **已沉淀交接摘要**：${distilled}` : '',
       ].filter(Boolean).join('\n'),
     });
 
     return { room: this.roomService.getRoom(room.room_id), project: refreshedProj };
+  }
+
+  upsertMilestones(projectId, items = [], { replace = false, actorId = 'user', traceId = null } = {}) {
+    const cur = this.getProject(projectId);
+    if (!cur) throw Object.assign(new Error(`Project not found: ${projectId}`), { status: 404 });
+    const list = Array.isArray(items) ? items.filter((x) => x && typeof x === 'object') : [];
+    const allowedStatuses = new Set(['todo', 'in_progress', 'in_review', 'done', 'blocked']);
+    const ts = nowIso();
+
+    this.db.inTransaction(() => {
+      if (replace) {
+        this.db.prepare('DELETE FROM project_milestones WHERE project_id = ?').run(projectId);
+      }
+      const existing = this.listMilestones(projectId);
+      const byId = new Map(existing.map((m) => [m.milestone_id, m]));
+      const byTitle = new Map(existing.map((m) => [m.title.trim().toLowerCase(), m]));
+      let maxSeq = existing.reduce((acc, m) => Math.max(acc, Number(m.seq_no) || 0), 0);
+
+      for (const raw of list.slice(0, 40)) {
+        const rawId = String(raw.milestone_id || raw.id || '').trim();
+        const rawTitle = String(raw.title || raw.name || '').trim().slice(0, 140);
+        const matched = (rawId && byId.get(rawId)) || (rawTitle && byTitle.get(rawTitle.toLowerCase())) || null;
+
+        const cleanStatus = allowedStatuses.has(String(raw.status || '').trim().toLowerCase())
+          ? String(raw.status).trim().toLowerCase()
+          : (matched?.status || 'todo');
+        const cleanOwner = raw.owner_agent_id !== undefined || raw.owner !== undefined
+          ? String(raw.owner_agent_id ?? raw.owner ?? '').replace(/^@/, '').trim().toLowerCase().slice(0, 40)
+          : (matched?.owner_agent_id || '');
+        const cleanPhase = raw.phase !== undefined || raw.stage !== undefined
+          ? String(raw.phase ?? raw.stage ?? '').trim().slice(0, 60)
+          : (matched?.phase || '');
+        const cleanAcc = raw.acceptance_criteria !== undefined || raw.acceptance !== undefined
+          ? String(raw.acceptance_criteria ?? raw.acceptance ?? '').trim().slice(0, 400)
+          : (matched?.acceptance_criteria || '');
+        const cleanEv = raw.evidence !== undefined || raw.result !== undefined
+          ? String(raw.evidence ?? raw.result ?? '').trim().slice(0, 500)
+          : (matched?.evidence || '');
+
+        if (matched) {
+          const nextTitle = rawTitle || matched.title;
+          const nextSeq = raw.seq_no !== undefined ? Math.max(1, Number(raw.seq_no) || matched.seq_no) : matched.seq_no;
+          this.db.prepare(`
+            UPDATE project_milestones
+            SET seq_no = ?, phase = ?, title = ?, owner_agent_id = ?, acceptance_criteria = ?,
+                status = ?, evidence = ?, updated_by = ?, updated_at = ?
+            WHERE milestone_id = ? AND project_id = ?
+          `).run(nextSeq, cleanPhase, nextTitle, cleanOwner, cleanAcc, cleanStatus, cleanEv, actorId, ts, matched.milestone_id, projectId);
+        } else if (rawTitle) {
+          maxSeq += 1;
+          const mid = newId('ms');
+          const seqNo = raw.seq_no !== undefined ? Math.max(1, Number(raw.seq_no) || maxSeq) : maxSeq;
+          this.db.prepare(`
+            INSERT INTO project_milestones (
+              milestone_id, project_id, seq_no, phase, title, owner_agent_id,
+              acceptance_criteria, status, evidence, updated_by, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(mid, projectId, seqNo, cleanPhase, rawTitle, cleanOwner, cleanAcc, cleanStatus, cleanEv, actorId, ts, ts);
+          const createdRow = { milestone_id: mid, seq_no: seqNo, title: rawTitle, status: cleanStatus };
+          byId.set(mid, createdRow);
+          byTitle.set(rawTitle.toLowerCase(), createdRow);
+        }
+      }
+      this.db.prepare('UPDATE projects SET updated_at = ? WHERE project_id = ?').run(ts, projectId);
+    });
+
+    const updated = this.getProject(projectId);
+    this.eventBus?.emit({
+      traceId: traceId || projectId,
+      taskId: null,
+      eventType: 'project.milestones_updated',
+      actorType: actorId === 'user' ? 'user' : 'worker_agent',
+      actorId,
+      payload: { project_id: projectId, summary: updated.milestone_summary },
+    });
+    return updated;
+  }
+
+  updateMilestone(projectId, milestoneId, patch = {}, { actorId = 'user', traceId = null } = {}) {
+    const cur = this.getProject(projectId);
+    if (!cur) throw Object.assign(new Error(`Project not found: ${projectId}`), { status: 404 });
+    const existing = this.db.prepare('SELECT * FROM project_milestones WHERE milestone_id = ? AND project_id = ?').get(milestoneId, projectId);
+    if (!existing) throw Object.assign(new Error(`Milestone not found: ${milestoneId}`), { status: 404 });
+    return this.upsertMilestones(projectId, [{ ...patch, milestone_id: milestoneId }], { replace: false, actorId, traceId });
+  }
+
+  deleteMilestone(projectId, milestoneId, { actorId = 'user', traceId = null } = {}) {
+    const cur = this.getProject(projectId);
+    if (!cur) throw Object.assign(new Error(`Project not found: ${projectId}`), { status: 404 });
+    const ts = nowIso();
+    this.db.inTransaction(() => {
+      this.db.prepare('DELETE FROM project_milestones WHERE milestone_id = ? AND project_id = ?').run(milestoneId, projectId);
+      this.db.prepare('UPDATE projects SET updated_at = ? WHERE project_id = ?').run(ts, projectId);
+    });
+    const updated = this.getProject(projectId);
+    this.eventBus?.emit({
+      traceId: traceId || projectId,
+      taskId: null,
+      eventType: 'project.milestones_updated',
+      actorType: actorId === 'user' ? 'user' : 'worker_agent',
+      actorId,
+      payload: { project_id: projectId, summary: updated.milestone_summary },
+    });
+    return updated;
   }
 
   deleteProject(projectId, { deleteRooms = false, actorId = 'user', traceId = null } = {}) {
@@ -491,6 +642,26 @@ export class ProjectService {
     if (ch.decisions) {
       const tail = ch.decisions.length > 900 ? `…\n${ch.decisions.slice(-900)}` : ch.decisions;
       lines.push(`- 关键决策与历史交接：\n${tail}`);
+    }
+    const msList = Array.isArray(project.milestones) ? project.milestones : [];
+    if (msList.length > 0) {
+      const doneItems = msList.filter((m) => m.status === 'done');
+      const activeItems = msList.filter((m) => m.status !== 'done');
+      const statusLabel = { todo: '待做', in_progress: '进行中', in_review: '待用户验收', blocked: '阻塞', done: '已完成' };
+      lines.push(`- 里程碑任务板（已完成 ${doneItems.length}/${msList.length} 项；当前优先推进未完成项，未验证不可直接标 done，需用户实机确认时标 in_review）：`);
+      for (const m of activeItems.slice(0, 8)) {
+        const ph = m.phase ? `[${m.phase}] ` : `#${m.seq_no} `;
+        const own = m.owner_agent_id ? `｜负责人: @${m.owner_agent_id}` : '';
+        const acc = m.acceptance_criteria ? `｜验收: ${m.acceptance_criteria}` : '';
+        const ev = m.evidence ? `｜进展: ${m.evidence}` : '';
+        lines.push(`  · (${statusLabel[m.status] || m.status}) ${ph}${m.title}${own}${acc}${ev} [id:${m.milestone_id}]`);
+      }
+      if (doneItems.length > 0) {
+        const doneNames = doneItems.slice(-6).map((m) => `${m.phase ? `[${m.phase}]` : ''}${m.title}`).join('、');
+        lines.push(`  · 已验收完成：${doneNames}${doneItems.length > 6 ? ` 等共 ${doneItems.length} 项` : ''}`);
+      }
+    } else {
+      lines.push('- 里程碑任务板：【尚未拆解，确定方案后请拆出可验收的里程碑清单】');
     }
     return lines.join('\n');
   }

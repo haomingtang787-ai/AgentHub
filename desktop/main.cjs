@@ -398,6 +398,46 @@ ipcMain.handle('desktop:pick-folder', async (_event, defaultPath) => {
   return res.filePaths[0];
 });
 
+ipcMain.handle('desktop:pick-folders', async (_event, defaultPath) => {
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: '选择要引用到对话的本地文件夹（可多选）',
+    defaultPath: defaultPath && fs.existsSync(defaultPath) ? defaultPath : undefined,
+    properties: ['openDirectory', 'multiSelections'],
+  });
+  if (res.canceled || !res.filePaths?.length) return [];
+  return res.filePaths.slice(0, 8).map((fp) => {
+    let itemCount = 0;
+    try { itemCount = fs.readdirSync(fp).length; } catch { /* ignore */ }
+    return { path: fp, name: path.win32.basename(fp) || fp, kind: 'folder', size: 0, item_count: itemCount };
+  });
+});
+
+ipcMain.handle('desktop:inspect-paths', async (_event, rawPaths) => {
+  if (!Array.isArray(rawPaths)) return [];
+  const out = [];
+  for (const raw of rawPaths.slice(0, 8)) {
+    const fp = String(raw || '').trim();
+    if (!fp || !fs.existsSync(fp)) continue;
+    try {
+      const st = fs.statSync(fp);
+      const isDir = st.isDirectory();
+      const baseName = path.win32.basename(fp) || fp;
+      let itemCount = 0;
+      if (isDir) {
+        try { itemCount = fs.readdirSync(fp).length; } catch { /* ignore */ }
+      }
+      out.push({
+        path: fp,
+        name: baseName,
+        kind: isDir ? 'folder' : (/\.(png|jpe?g|webp|gif|bmp)$/i.test(baseName) ? 'image' : 'file'),
+        size: isDir ? 0 : st.size,
+        item_count: itemCount,
+      });
+    } catch { /* ignore unreadable path */ }
+  }
+  return out;
+});
+
 ipcMain.handle('desktop:pick-files', async (_event, defaultPath) => {
   const res = await dialog.showOpenDialog(mainWindow, {
     title: '选择要附加到消息的文件或图片',

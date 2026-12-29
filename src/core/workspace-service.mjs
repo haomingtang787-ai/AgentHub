@@ -168,13 +168,24 @@ export class WorkspaceService {
         const name = ent.name;
         if (ent.isDirectory()) {
           if (SKIP_DIRS.has(name.toLowerCase()) || (name.startsWith('.') && name !== '.github')) continue;
-          walk(path.win32.join(dir, name), relBase ? `${relBase}/${name}` : name, depth + 1);
+          const relDir = relBase ? `${relBase}/${name}` : name;
+          const absDir = path.win32.join(dir, name);
+          if (!q || relDir.toLowerCase().includes(q)) {
+            matches.push({
+              path: `${relDir}/`,
+              name,
+              kind: 'folder',
+              abs_path: absDir,
+            });
+          }
+          walk(absDir, relDir, depth + 1);
         } else if (ent.isFile()) {
           const rel = relBase ? `${relBase}/${name}` : name;
           if (!q || rel.toLowerCase().includes(q)) {
             matches.push({
               path: rel,
               name,
+              kind: 'file',
               abs_path: path.win32.join(dir, name),
             });
           }
@@ -187,6 +198,7 @@ export class WorkspaceService {
       const aBase = a.name.toLowerCase().startsWith(q) ? 0 : 1;
       const bBase = b.name.toLowerCase().startsWith(q) ? 0 : 1;
       if (aBase !== bBase) return aBase - bBase;
+      if (a.kind !== b.kind && !q) return a.kind === 'folder' ? -1 : 1;
       return a.path.length - b.path.length;
     });
 

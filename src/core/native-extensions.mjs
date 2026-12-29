@@ -248,6 +248,24 @@ export async function discoverNativeExtensionsAsync({ workspaceDir = null, disco
     ...listSubdirs(path.win32.join(home, '.gemini', 'antigravity', 'mcp')),
   ])];
 
+  // 4. Copilot & DeepSeek Harness (dsh)
+  const copilotSkills = dedupeBySlug([
+    ...scanSkillsDir(path.win32.join(home, '.copilot', 'skills'), '~/.copilot/skills'),
+    ...(workspaceDir ? scanSkillsDir(path.win32.join(workspaceDir, '.github', 'skills'), '<ws>/.github/skills') : []),
+    ...wsAgentSkills,
+    ...sharedAgentSkills,
+  ]);
+  const copilotMcps = [...new Set([
+    ...readJsonKeys(path.win32.join(home, '.copilot', 'mcp-config.json'), ['mcpServers']),
+  ])];
+
+  const dshSkills = dedupeBySlug([
+    ...scanSkillsDir(path.win32.join(home, '.dsh', 'skills'), '~/.dsh/skills'),
+    ...wsAgentSkills,
+    ...sharedAgentSkills,
+  ]);
+  const dshProfiles = listSubdirs(path.win32.join(home, '.dsh', 'profiles'));
+
   return {
     claude: {
       skills: claudeSkills,
@@ -266,6 +284,18 @@ export async function discoverNativeExtensionsAsync({ workspaceDir = null, disco
       plugins: agyPlugins,
       mcp_servers: agyMcps,
       mode: '原生直连 (完整保留 Antigravity Skills / 插件 / MCP)',
+    },
+    copilot: {
+      skills: copilotSkills,
+      plugins: [],
+      mcp_servers: copilotMcps,
+      mode: '可选接入 (原生 copilot.exe · 支持 -C / --add-dir，默认静音按需启用)',
+    },
+    dsh: {
+      skills: dshSkills,
+      plugins: dshProfiles,
+      mcp_servers: [],
+      mode: '可选接入 (原生 DeepSeek Harness `dsh headless --json` · 保留 ~/.dsh/skills 与配置，默认静音按需启用)',
     },
   };
 }

@@ -55,10 +55,11 @@ export class RoomOrchestrator {
     // Active streaming turns for instant UI bubble display: taskId -> liveTurn
     this.liveTurns = new Map();
 
-    // Wire MCP `gateway.ask_agent`, `gateway_set_team_roles`, and `gateway_update_project_charter`
+    // Wire MCP `gateway.ask_agent`, `gateway_set_team_roles`, `gateway_update_project_charter`, and `gateway_manage_milestones`
     this.mcpToolHub.setAskAgentHandler((req) => this.handleMcpAskAgent(req));
     this.mcpToolHub.setTeamRolesHandlerFn((req) => this.handleAgentSetTeamRoles(req));
     this.mcpToolHub.setUpdateProjectCharterHandlerFn((req) => this.handleAgentUpdateProjectCharter(req));
+    this.mcpToolHub.setManageMilestonesHandlerFn((req) => this.handleAgentManageMilestones(req));
   }
 
   async handleAgentSetTeamRoles({ session, roles, summary = '' }) {
@@ -148,6 +149,45 @@ export class RoomOrchestrator {
     return { ok: true, project_id: updated.project_id, charter: updated.charter };
   }
 
+  async handleAgentManageMilestones({ session, action = 'plan', items = [], replace = false, summary = '' }) {
+    const room = session.roomId ? this.roomService.getRoom(session.roomId) : this.roomService.ensureDefaultRoom();
+    if (!room) throw new Error('Active room not found');
+    if (!room.project_id || !this.projectService) {
+      return {
+        ok: false,
+        message: '当前是独立对话（未归属项目），请引导用户先「新建项目」以启用项目里程碑任务板。',
+      };
+    }
+    if (action === 'list' || !Array.isArray(items) || items.length === 0) {
+      const p = this.projectService.getProject(room.project_id);
+      return { ok: true, project_id: p.project_id, summary: p.milestone_summary, milestones: p.milestones };
+    }
+    const updated = this.projectService.upsertMilestones(room.project_id, items, {
+      replace: Boolean(replace),
+      actorId: session.agentId,
+      traceId: session.traceId,
+    });
+    const statusLabel = { todo: '待做', in_progress: '进行中', in_review: '待验收', done: '已完成', blocked: '阻塞' };
+    const previewLines = items.slice(0, 6).map((it) => {
+      const st = statusLabel[String(it.status || 'todo').toLowerCase()] || it.status || '待做';
+      const ph = it.phase ? `[${it.phase}] ` : '';
+      const own = it.owner_agent_id || it.owner ? ` (@${String(it.owner_agent_id || it.owner).replace(/^@/, '')})` : '';
+      return `- [${st}] ${ph}**${it.title || it.milestone_id || '任务'}**${own}${it.evidence ? ` — ${it.evidence}` : ''}`;
+    });
+    const msSum = updated.milestone_summary;
+    this.roomService.appendRoomMessage({
+      roomId: room.room_id,
+      roundId: session.roundId || 'rnd_milestones',
+      traceId: session.traceId,
+      taskId: session.taskId,
+      senderType: 'system',
+      senderId: 'project_hub',
+      kind: 'chat',
+      content: `☑ **@${session.agentId} 更新了项目「${updated.name}」里程碑任务板**（进度：**${msSum.done}/${msSum.total}**）${summary ? `：${summary}` : ''}：\n${previewLines.join('\n')}`,
+    });
+    return { ok: true, project_id: updated.project_id, summary: msSum, milestones: updated.milestones };
+  }
+
   getLiveTurns(roomId = null) {
     const out = [];
     for (const t of this.liveTurns.values()) {
@@ -222,18 +262,63 @@ export class RoomOrchestrator {
       ? attachments
           .filter((a) => a && a.path)
           .slice(0, 8)
-          .map((a) => ({
-            attachment_id: a.attachment_id || null,
-            name: String(a.name || path.win32.basename(a.path)).slice(0, 120),
-            path: String(a.path),
-            kind: a.kind === 'image' ? 'image' : 'file',
-            mime_type: a.mime_type || 'application/octet-stream',
-            byte_size: Number(a.byte_size || 0),
-          }))
+          .map((a) => {
+            const rawPath = String(a.path).trim();
+            let detectedFolder = a.kind === 'folder';
+            try {
+              if (fs.existsSync(rawPath) && fs.statSync(rawPath).isDirectory()) detectedFolder = true;
+            } catch { /* ignore */ }
+            const kind = detectedFolder ? 'folder' : (a.kind === 'image' ? 'image' : 'file');
+            return {
+              attachment_id: a.attachment_id || null,
+              name: String(a.name || path.win32.basename(rawPath) || rawPath).slice(0, 120),
+              path: rawPath,
+              kind,
+              mime_type: kind === 'folder' ? 'inode/directory' : (a.mime_type || 'application/octet-stream'),
+              byte_size: kind === 'folder' ? 0 : Number(a.byte_size || 0),
+            };
+          })
       : [];
     if (!cleanText && safeAttachments.length === 0) {
       throw new TaskError('EMPTY_MESSAGE', 'Message text is required', 400);
     }
+
+    const deniedGlobals = (this.config.security?.denied_global_paths || []).map((p) => path.win32.resolve(p).toLowerCase());
+    const extraDirs = [];
+    const seenExtraDirs = new Set();
+    const roomWsKey = path.win32.resolve(room.workspace_dir || this.config.workspace_root).toLowerCase();
+    for (const a of safeAttachments) {
+      try {
+        if (!fs.existsSync(a.path)) continue;
+        const resolved = path.win32.resolve(a.path);
+        const dirCandidate = a.kind === 'folder' ? resolved : path.win32.dirname(resolved);
+        const key = dirCandidate.toLowerCase();
+        if (key === roomWsKey || seenExtraDirs.has(key)) continue;
+        if (deniedGlobals.some((d) => key === d || key.startsWith(`${d}\\`))) continue;
+        seenExtraDirs.add(key);
+        extraDirs.push(dirCandidate);
+      } catch { /* ignore */ }
+    }
+
+    const describeAttachmentForPrompt = (a) => {
+      if (a.kind === 'folder') {
+        let preview = '';
+        try {
+          if (fs.existsSync(a.path) && fs.statSync(a.path).isDirectory()) {
+            const entries = fs.readdirSync(a.path, { withFileTypes: true });
+            const sample = entries
+              .slice(0, 15)
+              .map((ent) => (ent.isDirectory() ? `${ent.name}/` : ent.name))
+              .join(', ');
+            preview = entries.length > 0
+              ? `（共 ${entries.length} 项：${sample}${entries.length > 15 ? ' 等' : ''}）`
+              : '（空文件夹）';
+          }
+        } catch { /* ignore */ }
+        return `- [文件夹] ${a.name}: ${a.path}${preview}`;
+      }
+      return `- [${a.kind === 'image' ? '图片' : '文件'}] ${a.name}: ${a.path}`;
+    };
 
     const effectiveMode = mode === 'direct' ? 'direct' : mode === 'collab' ? 'collab' : room.default_mode;
     const effectiveMaxHops = Math.min(12, Math.max(1, Number(maxHops) || room.max_hops_per_round));
@@ -260,10 +345,10 @@ export class RoomOrchestrator {
 
     const promptWithAttachments = safeAttachments.length > 0
       ? [
-          cleanText || '请查看并分析以下附加的文件或截图：',
+          cleanText || '请查看并分析以下引用的本地文件、文件夹或截图：',
           '',
-          '【用户本条消息附加的本地文件/截图（请用读取工具直接查看）】：',
-          ...safeAttachments.map((a) => `- [${a.kind === 'image' ? '图片' : '文件'}] ${a.name}: ${a.path}`),
+          '【用户本条消息引用的本地路径（已放行读取权限，请直接用读取/列目录工具查看）】：',
+          ...safeAttachments.map(describeAttachmentForPrompt),
         ].join('\n')
       : cleanText;
 
@@ -280,6 +365,7 @@ export class RoomOrchestrator {
       delegatedPeers: new Set(),
       usedMcpAsk: false,
       rootTaskId: null,
+      extraDirs,
     };
     this.activeRounds.set(roundId, roundState);
 
@@ -732,12 +818,22 @@ export class RoomOrchestrator {
       charterCommitHint = `【立项提示】本项目章程尚未填齐（${charterGaps.missing_fields.join('、')}）。请在你的方案建议末尾，顺带给出简短的「核心目标 / 推荐技术栈 / 边界约束 / 三人分工建议」，方便用户确认或汇总后一键落盘。`;
     }
 
+    let milestoneDisciplineHint = '';
+    if (project && !isParallelPitch) {
+      const useMcp = protocol === 'claude-cli' || protocol === 'codex-cli';
+      const msTool = useMcp
+        ? 'MCP 工具 `gateway_manage_milestones`（或回复末尾附 `<<MILESTONES>>{"action":"plan","items":[...]}<</MILESTONES>>`）'
+        : '回复末尾附 `<<MILESTONES>>{"action":"plan","items":[{"phase":"M1","title":"...","owner_agent_id":"claude","acceptance_criteria":"...","status":"todo"}]}<</MILESTONES>>`';
+      milestoneDisciplineHint = `【里程碑任务板闭环纪律】推进开发或拆解阶段计划时，用 ${msTool} 维护可验收任务清单；完成某项里程碑后务必填写验证证据（evidence），需要用户实机验收的标为 \`in_review\`，不要未经验证直接标 \`done\`。`;
+    }
+
     const parts = [
       charterBlock,
       `你是本机多 Agent 群聊「${room.title}」中的 @${agentCard.agent_id}，当前在本群分配的角色与地位是：【${myRole}】（第 #${myRank} 顺位）。同群分工：${rosterNames}；关联工作区：${room.workspace_dir || this.config.workspace_root}。你原本的本机 Skills、插件和 MCP 工具全部正常保留。`,
       `对话风格：像平常在桌面端和用户直接聊天一样自然、真诚、高效，并紧扣你当前担任的【${myRole}】视角发言。打招呼或闲聊轻松回一两句即可（绝不机械报到“在线”或硬推项目菜单）；有具体需求或任务时，直奔主题、清晰可执行，写完文件后简要告知生成的文件和打开方式。`,
       collabHint,
       charterCommitHint,
+      milestoneDisciplineHint,
     ].filter(Boolean);
 
     if (transcript) {
@@ -889,6 +985,7 @@ export class RoomOrchestrator {
           message: prompt,
           room_id: room.room_id,
           workspace_dir: room.workspace_dir || this.config.workspace_root,
+          extra_dirs: Array.isArray(roundState.extraDirs) ? roundState.extraDirs : [],
           permission_mode: permMode,
           model_override: modelOverride,
           effort_level: effortLevel,
@@ -988,7 +1085,10 @@ export class RoomOrchestrator {
       skill,
       roomId: room.room_id,
       roundId: roundState.roundId,
-      extraReadPaths: room.workspace_dir ? [room.workspace_dir] : [],
+      extraReadPaths: [
+        ...(room.workspace_dir ? [room.workspace_dir] : []),
+        ...(Array.isArray(roundState.extraDirs) ? roundState.extraDirs : []),
+      ],
     });
 
     let result;
@@ -1156,9 +1256,9 @@ export class RoomOrchestrator {
       return { ok: false, error: result.message, taskId, actualAgentId: agentId };
     }
 
-    // Parse any <<CALL @target>>, <<SET_ROLES>>, <<UPDATE_CHARTER>> directives cleanly
+    // Parse any <<CALL @target>>, <<SET_ROLES>>, <<UPDATE_CHARTER>>, <<MILESTONES>> directives cleanly
     const rawReply = String(result.replyText || result.summary || '').trim();
-    const { cleanText, calls, setRoles, updateCharter } = parseHandoffDirectives(rawReply);
+    const { cleanText, calls, setRoles, updateCharter, milestonesOp } = parseHandoffDirectives(rawReply);
 
     if (setRoles?.roles?.length) {
       await this.handleAgentSetTeamRoles({
@@ -1171,6 +1271,15 @@ export class RoomOrchestrator {
       await this.handleAgentUpdateProjectCharter({
         session: { roomId: liveRoom.room_id, roundId: roundState.roundId, traceId: roundState.traceId, taskId, agentId },
         patch: updateCharter,
+      }).catch(() => {});
+    }
+    if (milestonesOp?.items?.length) {
+      await this.handleAgentManageMilestones({
+        session: { roomId: liveRoom.room_id, roundId: roundState.roundId, traceId: roundState.traceId, taskId, agentId },
+        action: milestonesOp.action || 'plan',
+        items: milestonesOp.items,
+        replace: Boolean(milestonesOp.replace),
+        summary: milestonesOp.summary || '',
       }).catch(() => {});
     }
 

@@ -135,6 +135,35 @@ export const MCP_TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    name: 'gateway_manage_milestones',
+    description: 'Create, update, or list the persistent Project Milestones / Verifiable Task Checklist so all agents stay strictly aligned across threads and handoffs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['plan', 'update', 'list'], description: 'plan=add/upsert checklist items, update=update status/evidence, list=read current board' },
+        replace: { type: 'boolean', description: 'When action=plan, set true only to replace the entire checklist cleanly (default false merges safely)' },
+        summary: { type: 'string', description: 'One-sentence summary of milestone plan or progress update' },
+        items: {
+          type: 'array',
+          maxItems: 30,
+          items: {
+            type: 'object',
+            properties: {
+              milestone_id: { type: 'string', description: 'Existing milestone_id when updating' },
+              seq_no: { type: 'integer', minimum: 1 },
+              phase: { type: 'string', description: 'Milestone phase tag, e.g. M1 基础角色, M2 掩体射击' },
+              title: { type: 'string', description: 'Concrete deliverable task title' },
+              owner_agent_id: { type: 'string', description: 'Owner agent id (claude, codex, agy)' },
+              acceptance_criteria: { type: 'string', description: 'Concrete verifiable acceptance criteria' },
+              status: { type: 'string', enum: ['todo', 'in_progress', 'in_review', 'done', 'blocked'] },
+              evidence: { type: 'string', description: 'Verification proof, test output, or files produced' },
+            },
+          },
+        },
+      },
+    },
+  },
 ];
 
 function normalizeToolName(name) {
@@ -154,6 +183,7 @@ export class McpToolHub {
     this.askAgentHandler = null;
     this.setTeamRolesHandler = null;
     this.updateProjectCharterHandler = null;
+    this.manageMilestonesHandler = null;
   }
 
   setAskAgentHandler(fn) {
@@ -168,6 +198,10 @@ export class McpToolHub {
     this.updateProjectCharterHandler = fn;
   }
 
+  setManageMilestonesHandlerFn(fn) {
+    this.manageMilestonesHandler = fn;
+  }
+
   mintTaskSession({ task, agentCard, skill, roomId = null, roundId = null, extraReadPaths = [] }) {
     const token = crypto.randomBytes(24).toString('hex');
     const rawTools = [
@@ -180,6 +214,7 @@ export class McpToolHub {
       allowedTools.add('gateway_ask_agents');
       allowedTools.add('gateway_set_team_roles');
       allowedTools.add('gateway_update_project_charter');
+      allowedTools.add('gateway_manage_milestones');
     }
     const session = {
       token,
@@ -250,6 +285,35 @@ export class McpToolHub {
         rules: { type: 'string', description: 'Engineering conventions & file boundary rules' },
         stage: { type: 'string', description: 'Current project phase (e.g. 立项规划, 架构设计, 并行开发, 联调验收)' },
         append_decision: { type: 'string', description: 'Append a concise milestone/handoff decision without overwriting history' },
+      },
+    },
+  },
+  {
+    name: 'gateway_manage_milestones',
+    description: 'Create, update, or list the persistent Project Milestones / Verifiable Task Checklist so all agents stay strictly aligned across threads and handoffs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['plan', 'update', 'list'], description: 'plan=add/upsert checklist items, update=update status/evidence, list=read current board' },
+        replace: { type: 'boolean', description: 'When action=plan, set true only to replace the entire checklist cleanly (default false merges safely)' },
+        summary: { type: 'string', description: 'One-sentence summary of milestone plan or progress update' },
+        items: {
+          type: 'array',
+          maxItems: 30,
+          items: {
+            type: 'object',
+            properties: {
+              milestone_id: { type: 'string', description: 'Existing milestone_id when updating' },
+              seq_no: { type: 'integer', minimum: 1 },
+              phase: { type: 'string', description: 'Milestone phase tag, e.g. M1 基础角色, M2 掩体射击' },
+              title: { type: 'string', description: 'Concrete deliverable task title' },
+              owner_agent_id: { type: 'string', description: 'Owner agent id (claude, codex, agy)' },
+              acceptance_criteria: { type: 'string', description: 'Concrete verifiable acceptance criteria' },
+              status: { type: 'string', enum: ['todo', 'in_progress', 'in_review', 'done', 'blocked'] },
+              evidence: { type: 'string', description: 'Verification proof, test output, or files produced' },
+            },
+          },
+        },
       },
     },
   },
@@ -451,6 +515,35 @@ export class McpToolHub {
       },
     },
   },
+  {
+    name: 'gateway_manage_milestones',
+    description: 'Create, update, or list the persistent Project Milestones / Verifiable Task Checklist so all agents stay strictly aligned across threads and handoffs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['plan', 'update', 'list'], description: 'plan=add/upsert checklist items, update=update status/evidence, list=read current board' },
+        replace: { type: 'boolean', description: 'When action=plan, set true only to replace the entire checklist cleanly (default false merges safely)' },
+        summary: { type: 'string', description: 'One-sentence summary of milestone plan or progress update' },
+        items: {
+          type: 'array',
+          maxItems: 30,
+          items: {
+            type: 'object',
+            properties: {
+              milestone_id: { type: 'string', description: 'Existing milestone_id when updating' },
+              seq_no: { type: 'integer', minimum: 1 },
+              phase: { type: 'string', description: 'Milestone phase tag, e.g. M1 基础角色, M2 掩体射击' },
+              title: { type: 'string', description: 'Concrete deliverable task title' },
+              owner_agent_id: { type: 'string', description: 'Owner agent id (claude, codex, agy)' },
+              acceptance_criteria: { type: 'string', description: 'Concrete verifiable acceptance criteria' },
+              status: { type: 'string', enum: ['todo', 'in_progress', 'in_review', 'done', 'blocked'] },
+              evidence: { type: 'string', description: 'Verification proof, test output, or files produced' },
+            },
+          },
+        },
+      },
+    },
+  },
 ];
       if (calls.length === 0) {
         throw new Error('gateway_ask_agents requires a non-empty calls array');
@@ -529,6 +622,17 @@ export class McpToolHub {
           summary: String(args.summary || '').trim(),
         });
       }
+    } else if (normName === 'gateway_manage_milestones') {
+      if (!this.manageMilestonesHandler) {
+        throw new Error('Project milestones management is not enabled in this gateway');
+      }
+      resultObj = await this.manageMilestonesHandler({
+        session,
+        action: String(args.action || (Array.isArray(args.items) ? 'plan' : 'list')).toLowerCase(),
+        items: Array.isArray(args.items) ? args.items : [],
+        replace: Boolean(args.replace),
+        summary: String(args.summary || '').trim(),
+      });
     } else {
       throw new Error(`Unknown MCP tool: ${toolName}`);
     }

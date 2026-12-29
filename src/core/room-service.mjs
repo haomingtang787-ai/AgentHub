@@ -134,13 +134,23 @@ export function parseHandoffDirectives(text) {
     }
   }
 
+  let milestonesOp = null;
+  const msRe = /<<MILESTONES>>([\s\S]*?)<<\/MILESTONES>>/gi;
+  const mm = msRe.exec(raw);
+  if (mm) {
+    const parsed = safeJsonParse(stripJsonFence(mm[1]), null);
+    if (Array.isArray(parsed)) milestonesOp = { action: 'plan', items: parsed };
+    else if (parsed && typeof parsed === 'object') milestonesOp = parsed;
+  }
+
   const cleanText = raw
     .replace(blockRe, '')
     .replace(rolesRe, '')
     .replace(charterRe, '')
+    .replace(msRe, '')
     .replace(/<<FINAL>>/gi, '')
     .trim();
-  return { cleanText, calls, setRoles, updateCharter };
+  return { cleanText, calls, setRoles, updateCharter, milestonesOp };
 }
 
 export class RoomService {
@@ -185,8 +195,11 @@ export class RoomService {
     );
 
     if (existing) {
-      // Sync newly registered/removed enabled agents into default room cleanly
-      this.syncRoomParticipants(existing.room_id, sorted);
+      // Sync newly registered/removed enabled agents into all existing rooms cleanly
+      const allRooms = this.db.prepare('SELECT room_id FROM rooms').all();
+      for (const r of allRooms) {
+        this.syncRoomParticipants(r.room_id, sorted);
+      }
       return this.getRoom(existing.room_id);
     }
 
@@ -208,13 +221,15 @@ export class RoomService {
       );
 
       for (const a of sorted) {
+        const defaultEn = a.card?.metadata?.default_room_enabled === false ? 0 : 1;
         this.db.prepare(`
           INSERT OR REPLACE INTO room_participants (room_id, agent_id, priority_rank, enabled, role_hint, added_at)
-          VALUES (?, ?, ?, 1, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?)
         `).run(
           roomId,
           a.agent_id,
           a.card?.metadata?.priority_rank ?? 50,
+          defaultEn,
           a.card?.metadata?.group_role_hint || a.role,
           ts
         );
@@ -231,13 +246,15 @@ export class RoomService {
       for (const a of enabledAgents) {
         const exists = this.db.prepare('SELECT 1 FROM room_participants WHERE room_id = ? AND agent_id = ?').get(roomId, a.agent_id);
         if (!exists) {
+          const defaultEn = a.card?.metadata?.default_room_enabled === false ? 0 : 1;
           this.db.prepare(`
             INSERT INTO room_participants (room_id, agent_id, priority_rank, enabled, role_hint, added_at)
-            VALUES (?, ?, ?, 1, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?)
           `).run(
             roomId,
             a.agent_id,
             a.card?.metadata?.priority_rank ?? 50,
+            defaultEn,
             a.card?.metadata?.group_role_hint || a.role,
             ts
           );
@@ -307,6 +324,7 @@ export class RoomService {
 
       for (const a of chosen) {
         const pr = projRolesById.get(a.agent_id);
+        const defaultEn = a.card?.metadata?.default_room_enabled === false ? 0 : 1;
         this.db.prepare(`
           INSERT INTO room_participants (room_id, agent_id, priority_rank, enabled, role_hint, added_at)
           VALUES (?, ?, ?, ?, ?, ?)
@@ -314,7 +332,7 @@ export class RoomService {
           roomId,
           a.agent_id,
           pr ? pr.priority_rank : (a.card?.metadata?.priority_rank ?? 50),
-          pr ? pr.enabled : 1,
+          pr ? pr.enabled : defaultEn,
           pr ? (pr.role_title || a.card?.metadata?.group_role_hint || a.role) : (a.card?.metadata?.group_role_hint || a.role),
           ts
         );
@@ -832,20 +850,31 @@ export class RoomService {
    * Builds a strictly bounded, summarized transcript of recent room messages
    * so agents share relevant group context without context explosion.
    */
+  /**
+   * Builds a compact, bounded transcript prioritizing the NEWEST messages first
+   * so agents always see the latest turns while staying strictly within token budget.
+   */
   buildBoundedRoomTranscript(roomId, { maxMessages = 12, maxChars = 8000, excludeMsgId = null } = {}) {
-    const msgs = this.listRoomMessages(roomId, { limit: maxMessages + (excludeMsgId ? 1 : 0) });
-    const lines = [];
+    const msgs = this.listRoomMessages(roomId, { limit: maxMessages + (excludeMsgId ? 2 : 0) });
+    const filtered = msgs.filter((m) => m.kind !== 'tool_call' && !(excludeMsgId && m.room_msg_id === excludeMsgId));
+    const selectedRev = [];
     let total = 0;
-    for (const m of msgs) {
-      if (m.kind === 'tool_call') continue;
-      if (excludeMsgId && m.room_msg_id === excludeMsgId) continue;
+
+    // Walk newest -> oldest so recent turns are NEVER dropped in favor of stale older messages!
+    for (let i = filtered.length - 1; i >= 0; i -= 1) {
+      const m = filtered[i];
       const snippet = m.content.length > 1200 ? `${m.content.slice(0, 1200)}...[truncated]` : m.content;
       const toPart = m.target_agent_id ? ` -> @${m.target_agent_id}` : '';
       const line = `[${m.created_at.slice(11, 19)}] ${m.sender_id}${toPart} (${m.kind}): ${snippet}`;
-      if (total + line.length > maxChars) break;
-      lines.push(line);
-      total += line.length;
+      if (selectedRev.length > 0 && total + line.length + 1 > maxChars) break;
+      const clipped = selectedRev.length === 0 && line.length > maxChars
+        ? `${line.slice(0, Math.max(200, maxChars - 16))}...[truncated]`
+        : line;
+      selectedRev.push(clipped);
+      total += clipped.length + 1;
+      if (selectedRev.length >= maxMessages) break;
     }
-    return lines.join('\n');
+
+    return selectedRev.reverse().join('\n');
   }
 }

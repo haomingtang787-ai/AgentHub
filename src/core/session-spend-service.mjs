@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
+import { DatabaseSync } from 'node:sqlite';
 import { resolveDeepSeekPricingTier } from './provider-pricing.mjs';
 
 function extractTextFromContent(content) {
@@ -64,10 +66,42 @@ function walkFilesBounded(rootDir, ext, maxFiles = 180, maxDepth = 5) {
 }
 
 /**
+ * Decompresses DSH's concatenated multi-frame `.jsonl.zstd` logs using Node's native `zlib.zstdDecompressSync`,
+ * with automatic frame-by-frame recovery if a live session has an incomplete trailing frame.
+ */
+function decompressDshZstdToText(buf) {
+  if (!buf || buf.length === 0) return '';
+  if (typeof zlib.zstdDecompressSync !== 'function') return '';
+  try {
+    return zlib.zstdDecompressSync(buf).toString('utf8');
+  } catch {
+    // Frame-by-frame fallback (zstd magic = 0x28 0xB5 0x2F 0xFD)
+    const magic = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+    const chunks = [];
+    let pos = buf.indexOf(magic, 0);
+    while (pos !== -1) {
+      const next = buf.indexOf(magic, pos + 4);
+      const slice = next === -1 ? buf.subarray(pos) : buf.subarray(pos, next);
+      try {
+        chunks.push(zlib.zstdDecompressSync(slice));
+      } catch {
+        // Ignore truncated last frame on an actively-writing session
+      }
+      pos = next;
+    }
+    return chunks.length > 0 ? Buffer.concat(chunks).toString('utf8') : '';
+  }
+}
+
+/**
  * SessionSpendService:
  * 100% standalone native local Session Hub & Real-Time Spend Ledger ("当时开销").
- * Directly parses local Claude Code, Codex CLI, and Antigravity (Agy) session JSONL logs
- * plus AgentHub's own SQLite rooms — 100% standalone.
+ * Directly parses ALL 5 native local CLI session stores:
+ *   1. Claude Code (`~/.claude/projects/<project>/*.jsonl`)
+ *   2. Codex CLI (`~/.codex/sessions/YYYY/MM/DD/*.jsonl`)
+ *   3. Antigravity / Agy (`~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`)
+ *   4. GitHub Copilot CLI (`~/.copilot/session-store.db` + `~/.copilot/session-state/<id>/events.jsonl`)
+ *   5. DeepSeek Harness / DSH (`$DSH_HOME/sessions/<proj>/<sess>/session.*.jsonl(.zstd)`)
  */
 export class SessionSpendService {
   constructor({ db, roomService, providerPricingService, logger = null }) {
@@ -77,11 +111,34 @@ export class SessionSpendService {
     this.logger = logger;
     // File-level mtime parse cache: filePath -> { mtimeMs, size, parsed }
     this.fileCache = new Map();
+    // Copilot SQLite DB cache: { mtimeMs, size, sessions }
+    this.copilotDbCache = null;
   }
 
-  priceEvent({ agentId, model, inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, thinkingTokens = 0, semantics, timestampMs, hasRateLimits = false }) {
+  priceEvent({
+    agentId,
+    model,
+    inputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    thinkingTokens = 0,
+    semantics,
+    timestampMs,
+    hasRateLimits = false,
+    requestMultiplier = 0,
+  }) {
     const prov = this.providerPricingService?.providers?.[agentId] || {};
-    const actualModel = model || prov.actual_model || (agentId === 'claude' ? 'claude-opus-4-6' : agentId === 'codex' ? 'gpt-5.3-codex' : 'gemini-4-neon-high');
+    const fallbackModel = agentId === 'claude'
+      ? 'claude-opus-4-6'
+      : agentId === 'codex'
+        ? 'gpt-5.3-codex'
+        : agentId === 'copilot'
+          ? 'gpt-4.1'
+          : agentId === 'dsh'
+            ? 'deepseek-flash'
+            : 'gemini-4-neon-high';
+    const actualModel = model || prov.actual_model || fallbackModel;
     const unit = this.providerPricingService?.lookupModelPricing(actualModel);
     const ov = this.providerPricingService?.overrides || { usd_to_cny: 7.2, deepseek_time_pricing: true, cn_holidays: [] };
     const fx = ov.usd_to_cny || 7.2;
@@ -89,21 +146,36 @@ export class SessionSpendService {
 
     // Historical per-event billing classification stays accurate even after switching providers later!
     const isClearlyThirdPartyApiModel = /^(deepseek-|glm-|qwen|kimi|moonshot|minimax|grok-)/i.test(actualModel);
-    const isSub = agentId === 'agy'
-      ? true
-      : isClearlyThirdPartyApiModel
-        ? false
-        : hasRateLimits
-          ? true
-          : Boolean(prov.is_subscription);
+    let isSub;
+    if (agentId === 'agy') {
+      isSub = true;
+    } else if (agentId === 'copilot') {
+      isSub = !prov.is_third_party;
+    } else if (agentId === 'dsh') {
+      isSub = false;
+    } else if (isClearlyThirdPartyApiModel) {
+      isSub = false;
+    } else if (hasRateLimits) {
+      isSub = true;
+    } else {
+      isSub = Boolean(prov.is_subscription);
+    }
 
-    const isDs = /deepseek/i.test(actualModel) || (!model && /deepseek/i.test(prov.provider_name || ''));
-    const timeTier = (isDs && ov.deepseek_time_pricing !== false)
+    const isDs = /deepseek/i.test(actualModel) || agentId === 'dsh' || (!model && /deepseek/i.test(prov.provider_name || ''));
+    const timeTier = (isDs && !isSub && ov.deepseek_time_pricing !== false)
       ? resolveDeepSeekPricingTier(new Date(timestampMs), ov.cn_holidays)
       : null;
     const tierMult = timeTier ? timeTier.multiplier : 1.0;
 
-    const nonCachedIn = semantics === 'openai' ? Math.max(0, inputTokens - cacheReadTokens) : inputTokens;
+    // Token semantics:
+    // - 'openai': inputTokens includes cacheReadTokens
+    // - 'copilot': inputTokens includes cacheReadTokens + cacheWriteTokens
+    // - 'anthropic' / 'fresh': inputTokens is fresh non-cached input (Claude, Agy, DSH)
+    const nonCachedIn = semantics === 'copilot'
+      ? Math.max(0, inputTokens - cacheReadTokens - cacheWriteTokens)
+      : semantics === 'openai'
+        ? Math.max(0, inputTokens - cacheReadTokens)
+        : inputTokens;
     const totalOut = outputTokens + thinkingTokens;
     let costUsd = 0;
     if (unit && !prov.is_local_free) {
@@ -123,6 +195,7 @@ export class SessionSpendService {
       cost_usd: costUsd,
       cost_cny: costUsd * fx,
       is_subscription: isSub,
+      request_multiplier: Number(requestMultiplier || 0),
       tier: timeTier?.tier || null,
       bj_date: bjDateKey(timestampMs),
       ts_ms: timestampMs,
@@ -233,7 +306,7 @@ export class SessionSpendService {
           }
         } else if (o.type === 'event_msg' && o.payload?.type === 'token_count' && o.payload?.info?.last_token_usage) {
           const total = Number(o.payload.info.total_token_usage?.total_tokens || 0);
-          if (total > 0 && total === lastTotalTokens) continue; // Deduplicate identical heartbeat snapshots
+          if (total > 0 && total === lastTotalTokens) continue;
           lastTotalTokens = total;
           const u = o.payload.info.last_token_usage;
           const tsMs = Date.parse(o.timestamp || '') || fileInfo.mtimeMs;
@@ -244,7 +317,7 @@ export class SessionSpendService {
             cacheReadTokens: Number(u.cached_input_tokens || 0),
             cacheWriteTokens: Number(u.cache_write_input_tokens || 0),
             outputTokens: Number(u.output_tokens || 0),
-            thinkingTokens: 0, // Codex output_tokens already includes reasoning_output_tokens
+            thinkingTokens: 0,
             semantics: 'openai',
             timestampMs: tsMs,
             hasRateLimits: Boolean(o.payload?.rate_limits && (o.payload.rate_limits.primary || o.payload.rate_limits.secondary)),
@@ -326,6 +399,334 @@ export class SessionSpendService {
     return parsed;
   }
 
+  /**
+   * Parses GitHub Copilot CLI native sessions & exact token/premium usage from:
+   * 1) `~/.copilot/session-store.db` (`sessions`, `turns`, `assistant_usage_events`)
+   * 2) `~/.copilot/session-state/<id>/events.jsonl` (`session.usage_record` for any sessions outside DB)
+   */
+  scanCopilotSessions(home, maxPerSource = 80) {
+    const copilotDir = path.win32.join(home, '.copilot');
+    if (!fs.existsSync(copilotDir)) return [];
+
+    const dbPath = path.win32.join(copilotDir, 'session-store.db');
+    let dbSessions = [];
+    const seenIds = new Set();
+
+    if (fs.existsSync(dbPath)) {
+      try {
+        const st = fs.statSync(dbPath);
+        if (this.copilotDbCache && this.copilotDbCache.mtimeMs === st.mtimeMs && this.copilotDbCache.size === st.size) {
+          dbSessions = this.copilotDbCache.sessions;
+        } else {
+          let db = null;
+          try {
+            db = new DatabaseSync(dbPath, { readOnly: true });
+            const sessRows = db.prepare(`
+              SELECT s.id, s.cwd, s.summary, s.created_at, s.updated_at,
+                     (SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id) AS turn_cnt
+              FROM sessions s
+              ORDER BY s.updated_at DESC
+              LIMIT ?
+            `).all(maxPerSource);
+
+            const hasUsageTable = Boolean(
+              db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='assistant_usage_events'").get()
+            );
+            const usageBySess = new Map();
+            if (hasUsageTable) {
+              const uRows = db.prepare(`
+                SELECT session_id, model, copilot_usage_model, input_tokens, output_tokens,
+                       cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                       request_multiplier, created_at
+                FROM assistant_usage_events
+                ORDER BY id ASC
+              `).all();
+              for (const r of uRows) {
+                if (!usageBySess.has(r.session_id)) usageBySess.set(r.session_id, []);
+                usageBySess.get(r.session_id).push(r);
+              }
+            }
+
+            dbSessions = sessRows.map((s) => {
+              const updatedMs = Date.parse(s.updated_at || s.created_at || '') || st.mtimeMs;
+              const rawUsage = usageBySess.get(s.id) || [];
+              let lastModel = null;
+              const events = rawUsage.map((r) => {
+                const mod = r.copilot_usage_model || r.model || 'gpt-4.1';
+                lastModel = mod;
+                const tsMs = Date.parse(r.created_at || '') || updatedMs;
+                return {
+                  agentId: 'copilot',
+                  model: mod,
+                  inputTokens: Number(r.input_tokens || 0),
+                  cacheReadTokens: Number(r.cache_read_tokens || 0),
+                  cacheWriteTokens: Number(r.cache_write_tokens || 0),
+                  outputTokens: Number(r.output_tokens || 0),
+                  thinkingTokens: Number(r.reasoning_tokens || 0),
+                  requestMultiplier: Number(r.request_multiplier || 0),
+                  semantics: 'copilot',
+                  timestampMs: tsMs,
+                };
+              });
+              return {
+                session_id: `copilot:${s.id}`,
+                raw_id: s.id,
+                source: 'copilot',
+                storage_kind: 'copilot-db',
+                title: cleanUserTitle(s.summary || `Copilot 会话 ${String(s.id).slice(0, 8)}`),
+                workspace_dir: s.cwd || null,
+                model: lastModel,
+                message_count: Number(s.turn_cnt || 0) * 2,
+                updated_at: new Date(updatedMs).toISOString(),
+                mtime_ms: updatedMs,
+                file_path: dbPath,
+                events,
+              };
+            });
+            this.copilotDbCache = { mtimeMs: st.mtimeMs, size: st.size, sessions: dbSessions };
+          } finally {
+            try { db?.close(); } catch { /* ignore */ }
+          }
+        }
+      } catch { /* ignore locked/unreadable db */ }
+    }
+
+    for (const s of dbSessions) seenIds.add(s.raw_id);
+
+    // Also inspect `~/.copilot/session-state/<id>/events.jsonl` for newer sessions not yet in session-store.db
+    const stateDir = path.win32.join(copilotDir, 'session-state');
+    const stateSessions = [];
+    if (fs.existsSync(stateDir)) {
+      try {
+        const dirs = fs.readdirSync(stateDir, { withFileTypes: true }).filter((e) => e.isDirectory());
+        for (const d of dirs) {
+          if (seenIds.has(d.name)) continue;
+          const evPath = path.win32.join(stateDir, d.name, 'events.jsonl');
+          if (!fs.existsSync(evPath)) continue;
+          try {
+            const st = fs.statSync(evPath);
+            if (st.size < 32) continue;
+            stateSessions.push(this.parseCopilotEventsFile({ path: evPath, mtimeMs: st.mtimeMs, size: st.size }, d.name));
+          } catch { /* ignore */ }
+        }
+      } catch { /* ignore */ }
+    }
+
+    return [...dbSessions, ...stateSessions]
+      .sort((a, b) => b.mtime_ms - a.mtime_ms)
+      .slice(0, maxPerSource);
+  }
+
+  parseCopilotEventsFile(fileInfo, sessId) {
+    const cached = this.fileCache.get(fileInfo.path);
+    if (cached && cached.mtimeMs === fileInfo.mtimeMs && cached.size === fileInfo.size) return cached.parsed;
+
+    let title = '';
+    let cwd = '';
+    let lastModel = '';
+    let msgCount = 0;
+    const events = [];
+
+    try {
+      const raw = fs.readFileSync(fileInfo.path, 'utf8');
+      for (const line of raw.split(/\r?\n/)) {
+        if (!line || line[0] !== '{') continue;
+        let o;
+        try { o = JSON.parse(line); } catch { continue; }
+        if (o.type === 'session.start' || o.type === 'session.resume') {
+          if (o.data?.selectedModel) lastModel = o.data.selectedModel;
+          if (!cwd && o.data?.context?.cwd) cwd = o.data.context.cwd;
+        } else if (o.type === 'session.model_change' && o.data?.newModel) {
+          lastModel = o.data.newModel;
+        } else if (o.type === 'user.message') {
+          msgCount += 1;
+          if (!title && o.data?.content) title = cleanUserTitle(o.data.content);
+        } else if (o.type === 'assistant.message') {
+          msgCount += 1;
+        } else if (o.type === 'session.usage_record' && o.data?.usage) {
+          const u = o.data.usage;
+          const details = Array.isArray(u.copilotUsage?.tokenDetails) ? u.copilotUsage.tokenDetails : [];
+          const findDetail = (k) => details.find((x) => x.tokenType === k)?.tokenCount;
+          const cacheRead = Number(findDetail('cache_read') ?? u.cacheReadTokens ?? 0);
+          const cacheWrite = Number(findDetail('cache_write') ?? u.cacheWriteTokens ?? 0);
+          const freshIn = findDetail('input');
+          const inputTokens = freshIn !== undefined
+            ? Number(freshIn)
+            : Math.max(0, Number(u.inputTokens || 0) - cacheRead - cacheWrite);
+          const outputTokens = Number(findDetail('output') ?? u.outputTokens ?? 0);
+          if (inputTokens > 0 || outputTokens > 0 || cacheRead > 0) {
+            const mod = u.model || lastModel || 'gpt-4.1';
+            lastModel = mod;
+            events.push({
+              agentId: 'copilot',
+              model: mod,
+              inputTokens,
+              cacheReadTokens: cacheRead,
+              cacheWriteTokens: cacheWrite,
+              outputTokens,
+              thinkingTokens: 0,
+              semantics: 'anthropic', // already fresh-subtracted above
+              timestampMs: Date.parse(o.timestamp || '') || fileInfo.mtimeMs,
+            });
+          }
+        }
+      }
+    } catch { /* ignore */ }
+
+    const parsed = {
+      session_id: `copilot:${sessId}`,
+      raw_id: sessId,
+      source: 'copilot',
+      storage_kind: 'copilot-events',
+      title: title || `Copilot 会话 ${sessId.slice(0, 8)}`,
+      workspace_dir: cwd || null,
+      model: lastModel || null,
+      message_count: msgCount,
+      updated_at: new Date(fileInfo.mtimeMs).toISOString(),
+      mtime_ms: fileInfo.mtimeMs,
+      file_path: fileInfo.path,
+      events,
+    };
+    this.fileCache.set(fileInfo.path, { mtimeMs: fileInfo.mtimeMs, size: fileInfo.size, parsed });
+    return parsed;
+  }
+
+  /**
+   * Parses a DeepSeek Harness (`~/.dsh/sessions/<project>/<session>/session.v4.jsonl(.zstd)`) file.
+   * Compatible with CC-Switch `session_usage_dsh.rs`: extracts `assistant/message` and `compaction/summary` usage.
+   */
+  parseDshFile(fileInfo, sessDirName) {
+    const cached = this.fileCache.get(fileInfo.path);
+    if (cached && cached.mtimeMs === fileInfo.mtimeMs && cached.size === fileInfo.size) return cached.parsed;
+
+    let sessionId = sessDirName;
+    let title = '';
+    let cwd = '';
+    let lastModel = '';
+    let msgCount = 0;
+    const events = [];
+
+    try {
+      const rawText = fileInfo.path.toLowerCase().endsWith('.zstd')
+        ? decompressDshZstdToText(fs.readFileSync(fileInfo.path))
+        : fs.readFileSync(fileInfo.path, 'utf8');
+
+      for (const line of rawText.split(/\r?\n/)) {
+        if (!line || line[0] !== '{') continue;
+        let o;
+        try { o = JSON.parse(line); } catch { continue; }
+        if (o.type === 'session') {
+          if (o.id) sessionId = o.id;
+          if (o.cwd) cwd = o.cwd;
+        } else if (o.type === 'session/title') {
+          const t = o.data?.title || o.title;
+          if (typeof t === 'string' && t.trim()) title = cleanUserTitle(t);
+        } else if (o.type === 'request/header' && o.data?.header?.config?.model) {
+          lastModel = o.data.header.config.model;
+        } else if (o.type === 'user/message') {
+          const kind = o.data?.source?.kind;
+          if (kind === 'user' || !kind) {
+            msgCount += 1;
+            if (!title) {
+              const txt = extractTextFromContent(o.data?.content);
+              if (txt && !txt.startsWith('Time sampled while preparing')) {
+                title = cleanUserTitle(txt);
+              }
+            }
+          }
+        } else if (o.type === 'assistant/message') {
+          msgCount += 1;
+          const mod = o.data?.message?.source?.model || lastModel || 'deepseek-flash';
+          lastModel = mod;
+          const u = o.data?.usage;
+          if (u && (u.inputTokens || u.outputTokens || u.cacheReadTokens || u.cacheWriteTokens)) {
+            const tsMs = Number(o.time) || fileInfo.mtimeMs;
+            events.push({
+              agentId: 'dsh',
+              model: mod,
+              inputTokens: Number(u.inputTokens || 0),
+              cacheReadTokens: Number(u.cacheReadTokens || 0),
+              cacheWriteTokens: Number(u.cacheWriteTokens || 0),
+              outputTokens: Number(u.outputTokens || 0),
+              thinkingTokens: 0,
+              semantics: 'anthropic', // DSH inputTokens is fresh non-cached input
+              timestampMs: tsMs,
+            });
+          }
+        } else if (o.type === 'compaction/summary' && o.data?.usage) {
+          const mod = o.data.model || lastModel || 'deepseek-flash';
+          lastModel = mod;
+          const u = o.data.usage;
+          if (u.inputTokens || u.outputTokens || u.cacheReadTokens) {
+            events.push({
+              agentId: 'dsh',
+              model: mod,
+              inputTokens: Number(u.inputTokens || 0),
+              cacheReadTokens: Number(u.cacheReadTokens || 0),
+              cacheWriteTokens: Number(u.cacheWriteTokens || 0),
+              outputTokens: Number(u.outputTokens || 0),
+              thinkingTokens: 0,
+              semantics: 'anthropic',
+              timestampMs: Number(o.time) || fileInfo.mtimeMs,
+            });
+          }
+        }
+      }
+    } catch { /* ignore unreadable */ }
+
+    const parsed = {
+      session_id: `dsh:${sessionId}`,
+      raw_id: sessionId,
+      source: 'dsh',
+      title: title || `DSH 会话 ${String(sessionId).slice(-8)}`,
+      workspace_dir: cwd || null,
+      model: lastModel || 'deepseek-flash',
+      message_count: msgCount,
+      updated_at: new Date(fileInfo.mtimeMs).toISOString(),
+      mtime_ms: fileInfo.mtimeMs,
+      file_path: fileInfo.path,
+      events,
+    };
+    this.fileCache.set(fileInfo.path, { mtimeMs: fileInfo.mtimeMs, size: fileInfo.size, parsed });
+    return parsed;
+  }
+
+  scanDshSessions(home, maxPerSource = 80) {
+    const dshHome = process.env.DSH_HOME && fs.existsSync(process.env.DSH_HOME)
+      ? process.env.DSH_HOME
+      : path.win32.join(home, '.dsh');
+    const sessRoot = path.win32.join(dshHome, 'sessions');
+    if (!fs.existsSync(sessRoot)) return [];
+
+    const candidates = [];
+    try {
+      for (const proj of fs.readdirSync(sessRoot, { withFileTypes: true })) {
+        if (!proj.isDirectory()) continue;
+        const projPath = path.win32.join(sessRoot, proj.name);
+        let sessDirs;
+        try { sessDirs = fs.readdirSync(projPath, { withFileTypes: true }); } catch { continue; }
+        for (const s of sessDirs) {
+          if (!s.isDirectory()) continue;
+          const sPath = path.win32.join(projPath, s.name);
+          let files;
+          try { files = fs.readdirSync(sPath); } catch { continue; }
+          for (const f of files) {
+            if (!f.startsWith('session.') || (!f.endsWith('.jsonl.zstd') && !f.endsWith('.jsonl'))) continue;
+            const fp = path.win32.join(sPath, f);
+            try {
+              const st = fs.statSync(fp);
+              if (st.size < 32) continue;
+              candidates.push({ path: fp, mtimeMs: st.mtimeMs, size: st.size, sessDirName: s.name });
+            } catch { /* ignore */ }
+          }
+        }
+      }
+    } catch { /* ignore */ }
+
+    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    return candidates.slice(0, maxPerSource).map((f) => this.parseDshFile(f, f.sessDirName));
+  }
+
   scanAllNativeSessions({ maxPerSource = 80 } = {}) {
     const home = process.env.USERPROFILE || os.homedir();
     const sessions = [];
@@ -364,6 +765,12 @@ export class SessionSpendService {
         sessions.push(this.parseAgyFile(f, f.convId));
       }
     }
+
+    // 4. GitHub Copilot native sessions (~/.copilot/session-store.db + session-state/*/events.jsonl)
+    sessions.push(...this.scanCopilotSessions(home, maxPerSource));
+
+    // 5. DeepSeek Harness (DSH) native sessions (~/.dsh/sessions/*/*/session.*.jsonl(.zstd))
+    sessions.push(...this.scanDshSessions(home, maxPerSource));
 
     sessions.sort((a, b) => b.mtime_ms - a.mtime_ms);
     return sessions;
@@ -416,6 +823,8 @@ export class SessionSpendService {
         claude: native.filter((x) => x.source === 'claude').length,
         codex: native.filter((x) => x.source === 'codex').length,
         agy: native.filter((x) => x.source === 'agy').length,
+        copilot: native.filter((x) => x.source === 'copilot').length,
+        dsh: native.filter((x) => x.source === 'dsh').length,
       },
       sessions: rows.slice(0, Math.min(120, Math.max(10, Number(limit) || 60))),
     };
@@ -429,28 +838,70 @@ export class SessionSpendService {
     }
 
     const turns = [];
-    const raw = fs.readFileSync(target.file_path, 'utf8');
-    for (const line of raw.split(/\r?\n/)) {
-      if (!line || line[0] !== '{') continue;
-      let o;
-      try { o = JSON.parse(line); } catch { continue; }
-      if (target.source === 'claude') {
-        if ((o.type === 'user' || o.type === 'assistant') && o.message) {
-          const txt = extractTextFromContent(o.message.content).trim();
-          if (txt) turns.push({ role: o.type, text: txt.slice(0, 2000), timestamp: o.timestamp || '' });
+    if (target.source === 'copilot' && target.storage_kind === 'copilot-db') {
+      let db = null;
+      try {
+        db = new DatabaseSync(target.file_path, { readOnly: true });
+        const rows = db.prepare(
+          'SELECT user_message, assistant_response, timestamp FROM turns WHERE session_id = ? ORDER BY turn_index ASC'
+        ).all(target.raw_id);
+        for (const r of rows) {
+          if (r.user_message) turns.push({ role: 'user', text: String(r.user_message).slice(0, 2000), timestamp: r.timestamp || '' });
+          if (r.assistant_response) turns.push({ role: 'assistant', text: String(r.assistant_response).slice(0, 2000), timestamp: r.timestamp || '' });
         }
-      } else if (target.source === 'codex') {
-        if (o.type === 'response_item' && o.payload?.type === 'message' && (o.payload.role === 'user' || o.payload.role === 'assistant')) {
-          const txt = extractTextFromContent(o.payload.content).trim();
-          if (txt && !txt.startsWith('# AGENTS.md') && !txt.startsWith('<environment_context')) {
-            turns.push({ role: o.payload.role, text: txt.slice(0, 2000), timestamp: o.timestamp || '' });
+      } finally {
+        try { db?.close(); } catch { /* ignore */ }
+      }
+    } else if (target.source === 'dsh') {
+      const rawText = target.file_path.toLowerCase().endsWith('.zstd')
+        ? decompressDshZstdToText(fs.readFileSync(target.file_path))
+        : fs.readFileSync(target.file_path, 'utf8');
+      for (const line of rawText.split(/\r?\n/)) {
+        if (!line || line[0] !== '{') continue;
+        let o;
+        try { o = JSON.parse(line); } catch { continue; }
+        if (o.type === 'user/message' && (o.data?.source?.kind === 'user' || !o.data?.source?.kind)) {
+          const txt = extractTextFromContent(o.data?.content).trim();
+          if (txt && !txt.startsWith('Time sampled while preparing')) {
+            turns.push({ role: 'user', text: txt.slice(0, 2000), timestamp: o.time ? new Date(Number(o.time)).toISOString() : '' });
+          }
+        } else if (o.type === 'assistant/message') {
+          const txt = extractTextFromContent(o.data?.message?.content || o.data?.content).trim();
+          if (txt) {
+            turns.push({ role: 'assistant', text: txt.slice(0, 2000), timestamp: o.time ? new Date(Number(o.time)).toISOString() : '' });
           }
         }
-      } else if (target.source === 'agy') {
-        if (o.type === 'USER_INPUT' && o.content) {
-          turns.push({ role: 'user', text: String(o.content).slice(0, 2000), timestamp: o.created_at || '' });
-        } else if (o.type === 'PLANNER_RESPONSE' && o.content) {
-          turns.push({ role: 'assistant', text: String(o.content).slice(0, 2000), timestamp: o.created_at || '' });
+      }
+    } else {
+      const raw = fs.readFileSync(target.file_path, 'utf8');
+      for (const line of raw.split(/\r?\n/)) {
+        if (!line || line[0] !== '{') continue;
+        let o;
+        try { o = JSON.parse(line); } catch { continue; }
+        if (target.source === 'claude') {
+          if ((o.type === 'user' || o.type === 'assistant') && o.message) {
+            const txt = extractTextFromContent(o.message.content).trim();
+            if (txt) turns.push({ role: o.type, text: txt.slice(0, 2000), timestamp: o.timestamp || '' });
+          }
+        } else if (target.source === 'codex') {
+          if (o.type === 'response_item' && o.payload?.type === 'message' && (o.payload.role === 'user' || o.payload.role === 'assistant')) {
+            const txt = extractTextFromContent(o.payload.content).trim();
+            if (txt && !txt.startsWith('# AGENTS.md') && !txt.startsWith('<environment_context')) {
+              turns.push({ role: o.payload.role, text: txt.slice(0, 2000), timestamp: o.timestamp || '' });
+            }
+          }
+        } else if (target.source === 'agy') {
+          if (o.type === 'USER_INPUT' && o.content) {
+            turns.push({ role: 'user', text: String(o.content).slice(0, 2000), timestamp: o.created_at || '' });
+          } else if (o.type === 'PLANNER_RESPONSE' && o.content) {
+            turns.push({ role: 'assistant', text: String(o.content).slice(0, 2000), timestamp: o.created_at || '' });
+          }
+        } else if (target.source === 'copilot') {
+          if (o.type === 'user.message' && o.data?.content) {
+            turns.push({ role: 'user', text: String(o.data.content).slice(0, 2000), timestamp: o.timestamp || '' });
+          } else if (o.type === 'assistant.message' && o.data?.content) {
+            turns.push({ role: 'assistant', text: String(o.data.content).slice(0, 2000), timestamp: o.timestamp || '' });
+          }
         }
       }
     }
@@ -483,7 +934,7 @@ export class SessionSpendService {
       '',
       ...preview.turns.slice(-6).map((t) => `- **${t.role === 'user' ? '用户' : `@${s.source}`}**：${t.text.replace(/\s+/g, ' ').slice(0, 260)}`),
       '',
-      '现在你可以直接在下方继续提问，或 `@claude @codex @agy` 让团队基于上述上下文接力协作。',
+      '现在你可以直接在下方继续提问，或 `@claude @codex @agy @copilot @dsh` 让团队基于上述上下文接力协作。',
     ];
     this.roomService.appendRoomMessage({
       roomId: room.room_id,
@@ -499,14 +950,16 @@ export class SessionSpendService {
 
   /**
    * Computes REAL-TIME local spend ("当时开销") across Today / 7 Days / 30 Days directly
-   * from native Claude, Codex, and Agy session logs using AgentHub's standalone pricing +
-   * DeepSeek Peak/Off-Peak 50% engine (100% standalone).
+   * from ALL 5 native CLI stores (Claude, Codex, Agy, GitHub Copilot, DeepSeek Harness / DSH)
+   * using AgentHub's standalone pricing + DeepSeek Peak/Off-Peak 50% engine.
    */
   getSpendLedger({ days = 30 } = {}) {
     this.providerPricingService?.refreshIfChanged();
     const nowMs = Date.now();
     const todayKey = bjDateKey(nowMs);
-    const cutoff30 = nowMs - Math.max(1, Number(days) || 30) * 86400_000;
+    const isAllTime = days === 'all' || Number(days) <= 0 || Number(days) >= 3650;
+    const windowDays = isAllTime ? 0 : Math.max(1, Number(days) || 30);
+    const cutoffRange = isAllTime ? 0 : nowMs - windowDays * 86400_000;
     const cutoff7 = nowMs - 7 * 86400_000;
 
     const native = this.scanAllNativeSessions({ maxPerSource: 100 });
@@ -517,6 +970,7 @@ export class SessionSpendService {
       input_tokens: 0,
       cache_read_tokens: 0,
       output_tokens: 0,
+      premium_requests: 0,
       api_cost_usd: 0,
       api_cost_cny: 0,
       sub_equiv_usd: 0,
@@ -530,7 +984,20 @@ export class SessionSpendService {
     const today = makeBucket();
     const week = makeBucket();
     const month = makeBucket();
-    const bySource = { claude: makeBucket(), codex: makeBucket(), agy: makeBucket() };
+    const bySource = {
+      claude: makeBucket(),
+      codex: makeBucket(),
+      agy: makeBucket(),
+      copilot: makeBucket(),
+      dsh: makeBucket(),
+    };
+    const bySourceAll = {
+      claude: makeBucket(),
+      codex: makeBucket(),
+      agy: makeBucket(),
+      copilot: makeBucket(),
+      dsh: makeBucket(),
+    };
     const byModel = new Map();
     const byDay = new Map();
 
@@ -539,6 +1006,7 @@ export class SessionSpendService {
       b.input_tokens += p.input_tokens;
       b.cache_read_tokens += p.cache_read_tokens;
       b.output_tokens += p.output_tokens;
+      b.premium_requests += p.request_multiplier || 0;
       b.cost_usd += p.cost_usd;
       b.cost_cny += p.cost_cny;
       if (p.is_subscription) {
@@ -555,10 +1023,10 @@ export class SessionSpendService {
     };
 
     for (const s of native) {
-      if (s.mtime_ms < cutoff30) continue;
       for (const ev of s.events) {
-        if (ev.timestampMs < cutoff30) continue;
         const p = this.priceEvent(ev);
+        if (bySourceAll[s.source]) addTo(bySourceAll[s.source], p);
+        if (ev.timestampMs < cutoffRange) continue;
         addTo(month, p);
         if (ev.timestampMs >= cutoff7) addTo(week, p);
         if (p.bj_date === todayKey) addTo(today, p);
@@ -576,6 +1044,7 @@ export class SessionSpendService {
 
     const roundBucket = (b) => ({
       ...b,
+      premium_requests: Number(b.premium_requests.toFixed(2)),
       api_cost_usd: Number(b.api_cost_usd.toFixed(5)),
       api_cost_cny: Number(b.api_cost_cny.toFixed(4)),
       sub_equiv_usd: Number(b.sub_equiv_usd.toFixed(5)),
@@ -586,23 +1055,34 @@ export class SessionSpendService {
       off_peak_cny: Number(b.off_peak_cny.toFixed(4)),
     });
 
+    const wrapSrc = (id, defaultSub = false) => ({
+      ...roundBucket(bySource[id]),
+      all_time_requests: bySourceAll[id].requests,
+      all_time_cost_cny: Number(bySourceAll[id].cost_cny.toFixed(4)),
+      all_time_cost_usd: Number(bySourceAll[id].cost_usd.toFixed(5)),
+      is_subscription: Boolean(this.providerPricingService?.providers?.[id]?.is_subscription ?? defaultSub),
+    });
+
     return {
       generated_at: new Date(nowMs).toISOString(),
       bj_today: todayKey,
+      window_days: windowDays,
       deepseek_tier_now: resolveDeepSeekPricingTier(new Date(nowMs), this.providerPricingService?.overrides?.cn_holidays),
-      source_mode: 'native-standalone-logs',
+      source_mode: 'native-standalone-logs-5cli',
       today: roundBucket(today),
       last_7d: roundBucket(week),
       last_30d: roundBucket(month),
       by_source: {
-        claude: { ...roundBucket(bySource.claude), is_subscription: Boolean(this.providerPricingService?.providers?.claude?.is_subscription) },
-        codex: { ...roundBucket(bySource.codex), is_subscription: Boolean(this.providerPricingService?.providers?.codex?.is_subscription) },
-        agy: { ...roundBucket(bySource.agy), is_subscription: Boolean(this.providerPricingService?.providers?.agy?.is_subscription) },
+        claude: wrapSrc('claude', false),
+        codex: wrapSrc('codex', false),
+        agy: wrapSrc('agy', true),
+        copilot: wrapSrc('copilot', true),
+        dsh: wrapSrc('dsh', false),
       },
       by_model: [...byModel.values()]
         .map(roundBucket)
         .sort((a, b) => (b.api_cost_cny - a.api_cost_cny) || (b.cost_cny - a.cost_cny))
-        .slice(0, 12),
+        .slice(0, 14),
       daily_7d: [...byDay.values()]
         .map(roundBucket)
         .sort((a, b) => a.date.localeCompare(b.date)),

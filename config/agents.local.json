@@ -60,7 +60,8 @@
             "gateway_ask_agent",
             "gateway_ask_agents",
             "gateway_set_team_roles",
-            "gateway_update_project_charter"
+            "gateway_update_project_charter",
+            "gateway_manage_milestones"
           ]
         }
       ],
@@ -150,7 +151,8 @@
             "gateway_ask_agent",
             "gateway_ask_agents",
             "gateway_set_team_roles",
-            "gateway_update_project_charter"
+            "gateway_update_project_charter",
+            "gateway_manage_milestones"
           ]
         }
       ],
@@ -240,7 +242,8 @@
             "gateway_ask_agent",
             "gateway_ask_agents",
             "gateway_set_team_roles",
-            "gateway_update_project_charter"
+            "gateway_update_project_charter",
+            "gateway_manage_milestones"
           ]
         }
       ],
@@ -268,6 +271,191 @@
         "priority_rank": 3,
         "aliases": ["agy", "antigravity", "gemini"],
         "group_role_hint": "协作 #3 · 自动检索 Agy 原生 Skill/插件/MCP，随时参与群聊互调",
+        "default_chat_skill": "chat.collaborate"
+      }
+    },
+    {
+      "schema_version": "1.0.0",
+      "agent_id": "copilot",
+      "name": "GitHub Copilot CLI (可选协作 · #4)",
+      "version": "1.0.0",
+      "description": "Optional GitHub Copilot CLI agent. Automatically detected on local Windows at startup; muted by default in rooms until you toggle it on.",
+      "role": "hybrid",
+      "enabled": true,
+      "adapter_type": "win-cli",
+      "location": {
+        "host": "127.0.0.1",
+        "working_dir": "auto",
+        "executable_path": "auto",
+        "endpoint_url": null,
+        "named_pipe": null,
+        "watch_dirs": null
+      },
+      "startup": {
+        "mode": "on-demand",
+        "command": "auto",
+        "args": [],
+        "shell_wrapper": "none",
+        "env_allowlist": ["SystemRoot", "ComSpec", "TEMP", "TMP", "PATHEXT", "PATH", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA"],
+        "env_overrides": {
+          "NO_PROXY": "127.0.0.1,localhost,::1"
+        },
+        "ready_check": { "type": "cli-version", "target": "--version", "interval_ms": 60000, "timeout_ms": 8000 },
+        "startup_timeout_ms": 20000,
+        "shutdown_grace_ms": 5000,
+        "encoding": "utf-8"
+      },
+      "capabilities": ["planning", "coding", "code-review", "native-skills", "native-plugins", "group-chat"],
+      "skills": [
+        {
+          "skill_id": "chat.collaborate",
+          "name": "Native GitHub Copilot Group Chat & Collaboration",
+          "description": "Runs local `copilot.exe` with native Copilot skills & plugins intact.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "message": { "type": "string" },
+              "room_id": { "type": "string" }
+            }
+          },
+          "output_schema": { "type": "object" },
+          "idempotent": true,
+          "supports_streaming": false,
+          "supports_input_required": false,
+          "estimated_duration_sec": 30,
+          "danger_level": "L1_WORKSPACE_WRITE",
+          "allowed_mcp_tools": [
+            "gateway_list_agents",
+            "gateway_artifact_list",
+            "gateway_artifact_read",
+            "gateway_workspace_read",
+            "gateway_task_status",
+            "gateway_ask_agent",
+            "gateway_ask_agents",
+            "gateway_set_team_roles",
+            "gateway_update_project_charter",
+            "gateway_manage_milestones"
+          ]
+        }
+      ],
+      "auth": { "type": "none", "credential_ref": null, "header_name": null },
+      "timeouts": { "default_task_timeout_ms": 240000, "max_task_timeout_ms": 600000, "heartbeat_interval_ms": 15000, "heartbeat_miss_limit": 4 },
+      "concurrency": { "max_concurrent_tasks": 2, "queue_policy": "wait", "rate_limit_per_min": 20 },
+      "path_policy": {
+        "allowed_read_paths": ["auto"],
+        "allowed_write_paths": ["auto"],
+        "denied_paths": ["C:\\Windows"],
+        "symlink_policy": "deny"
+      },
+      "danger_level": "L2_EXEC_LOCAL",
+      "approval_policy": {
+        "require_approval_from_level": "L2_EXEC_LOCAL",
+        "auto_approve_skills": ["chat.collaborate"]
+      },
+      "context_budget": { "max_input_tokens": 24000, "max_input_bytes": 131072, "max_artifact_count": 8, "allow_raw_files": false },
+      "metadata": {
+        "auto_discover": true,
+        "default_room_enabled": false,
+        "cli_protocol": "copilot-cli",
+        "probe_args": ["--version"],
+        "inherit_user_env": true,
+        "preserve_native_extensions": true,
+        "priority_rank": 4,
+        "aliases": ["copilot", "cp", "gh-copilot"],
+        "group_role_hint": "可选协作 #4 · 自动检测本机 GitHub Copilot CLI（默认静音，可在设置或分工中开启）",
+        "default_chat_skill": "chat.collaborate"
+      }
+    },
+    {
+      "schema_version": "1.0.0",
+      "agent_id": "dsh",
+      "name": "DeepSeek Harness CLI (可选协作 · #5)",
+      "version": "0.3.0",
+      "description": "Optional DeepSeek Harness CLI (`dsh.cmd`) agent. Automatically detected on local Windows at startup; muted by default in rooms until you toggle it on.",
+      "role": "hybrid",
+      "enabled": true,
+      "adapter_type": "win-cli",
+      "location": {
+        "host": "127.0.0.1",
+        "working_dir": "auto",
+        "executable_path": "auto",
+        "endpoint_url": null,
+        "named_pipe": null,
+        "watch_dirs": null
+      },
+      "startup": {
+        "mode": "on-demand",
+        "command": "auto",
+        "args": [],
+        "shell_wrapper": "none",
+        "env_allowlist": ["SystemRoot", "ComSpec", "TEMP", "TMP", "PATHEXT", "PATH", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "DEEPSEEK_API_KEY", "DSH_HOME"],
+        "env_overrides": {
+          "NO_PROXY": "127.0.0.1,localhost,::1",
+          "ELECTRON_RUN_AS_NODE": "1"
+        },
+        "ready_check": { "type": "cli-version", "target": "--version", "interval_ms": 60000, "timeout_ms": 8000 },
+        "startup_timeout_ms": 20000,
+        "shutdown_grace_ms": 5000,
+        "encoding": "utf-8"
+      },
+      "capabilities": ["planning", "coding", "code-review", "native-skills", "native-plugins", "group-chat"],
+      "skills": [
+        {
+          "skill_id": "chat.collaborate",
+          "name": "Native DeepSeek Harness Group Chat & Collaboration",
+          "description": "Runs `dsh --profile headless --json` with all native ~/.dsh skills & profiles preserved.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "message": { "type": "string" },
+              "room_id": { "type": "string" }
+            }
+          },
+          "output_schema": { "type": "object" },
+          "idempotent": true,
+          "supports_streaming": true,
+          "supports_input_required": false,
+          "estimated_duration_sec": 30,
+          "danger_level": "L1_WORKSPACE_WRITE",
+          "allowed_mcp_tools": [
+            "gateway_list_agents",
+            "gateway_artifact_list",
+            "gateway_artifact_read",
+            "gateway_workspace_read",
+            "gateway_task_status",
+            "gateway_ask_agent",
+            "gateway_ask_agents",
+            "gateway_set_team_roles",
+            "gateway_update_project_charter",
+            "gateway_manage_milestones"
+          ]
+        }
+      ],
+      "auth": { "type": "none", "credential_ref": null, "header_name": null },
+      "timeouts": { "default_task_timeout_ms": 240000, "max_task_timeout_ms": 600000, "heartbeat_interval_ms": 15000, "heartbeat_miss_limit": 4 },
+      "concurrency": { "max_concurrent_tasks": 2, "queue_policy": "wait", "rate_limit_per_min": 20 },
+      "path_policy": {
+        "allowed_read_paths": ["auto"],
+        "allowed_write_paths": ["auto"],
+        "denied_paths": ["C:\\Windows"],
+        "symlink_policy": "deny"
+      },
+      "danger_level": "L2_EXEC_LOCAL",
+      "approval_policy": {
+        "require_approval_from_level": "L2_EXEC_LOCAL",
+        "auto_approve_skills": ["chat.collaborate"]
+      },
+      "context_budget": { "max_input_tokens": 24000, "max_input_bytes": 131072, "max_artifact_count": 8, "allow_raw_files": false },
+      "metadata": {
+        "auto_discover": true,
+        "default_room_enabled": false,
+        "cli_protocol": "dsh-cli",
+        "probe_args": ["--version"],
+        "inherit_user_env": true,
+        "preserve_native_extensions": true,
+        "priority_rank": 5,
+        "aliases": ["dsh", "deepseek-harness", "harness"],
+        "group_role_hint": "可选协作 #5 · 自动检测本机 DeepSeek Harness (`dsh.cmd`，默认静音，可在设置或分工中开启)",
         "default_chat_skill": "chat.collaborate"
       }
     }

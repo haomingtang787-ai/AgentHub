@@ -54,7 +54,7 @@ async function main() {
     // 1. Verify Migration 0005+0006+0007+0008, PRAGMAs, and FTS5 enabled
     const tel0 = gw.db.getTelemetry();
     assert.equal(tel0.fts5_enabled, true, 'FTS5 trigram table must be enabled');
-    assert.equal(tel0.latest_migration, '0008_projects_charter');
+    assert.equal(tel0.latest_migration, '0009_project_milestones');
     assert.equal(tel0.journal_mode.toLowerCase(), 'wal');
 
     // Verify CSRF protection blocks cross-origin & tokenless browser mutations, allows valid token
@@ -105,6 +105,10 @@ async function main() {
     assert.equal(autoTitled, '帮我检查一下工作区代码结构');
     const trExcluded = gw.roomService.buildBoundedRoomTranscript(createdRoom.room_id, { excludeMsgId: m1.room_msg_id });
     assert.equal(trExcluded.includes('帮我检查一下工作区代码结构'), false, 'Latest user prompt must not be duplicated in transcript');
+
+    // Verify newest-first truncation keeps the latest message instead of dropping it
+    const trSmall = gw.roomService.buildBoundedRoomTranscript(createdRoom.room_id, { maxMessages: 10, maxChars: 120 });
+    assert.equal(trSmall.includes('帮我检查一下工作区代码结构'), true, 'Newest message must be preserved under tight char budget');
 
     const m2 = gw.roomService.appendRoomMessage({
       roomId: createdRoom.room_id,

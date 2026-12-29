@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 /**
  * AgentHub 100% Standalone Model Pricing Catalog (USD per 1M tokens).
  * Zero external tool dependency — works identically on any Windows PC out of the box.
  * Priority order:
  *   1) User local custom overrides (`<data_dir>/pricing-overrides.json`, editable in AgentHub UI)
- *   2) AgentHub built-in catalog (this table, 52+ mainstream models with prefix fallback)
+ *   2) AgentHub built-in catalog (this table, 65+ mainstream models with prefix fallback)
  */
 const BUILTIN_PRICING = {
   // DeepSeek family (base peak rates; off-peak 50% discount applied dynamically by Beijing Time!)
@@ -17,9 +18,17 @@ const BUILTIN_PRICING = {
   'deepseek-v4-pro': { display_name: 'DeepSeek V4 Pro', input: 1.32, output: 3.96, cache_read: 0.044, cache_write: 0 },
   'deepseek-chat': { display_name: 'DeepSeek Chat', input: 0.44, output: 1.32, cache_read: 0.014, cache_write: 0 },
   'deepseek-reasoner': { display_name: 'DeepSeek Reasoner', input: 0.44, output: 1.32, cache_read: 0.014, cache_write: 0 },
+  'deepseek-r1': { display_name: 'DeepSeek R1', input: 0.55, output: 2.19, cache_read: 0.14, cache_write: 0 },
   'deepseek-v3.2': { display_name: 'DeepSeek V3.2', input: 0.28, output: 0.42, cache_read: 0.028, cache_write: 0 },
   'deepseek-v3.1': { display_name: 'DeepSeek V3.1', input: 0.55, output: 1.67, cache_read: 0.055, cache_write: 0 },
   'deepseek-v3': { display_name: 'DeepSeek V3', input: 0.28, output: 1.11, cache_read: 0.028, cache_write: 0 },
+
+  // GitHub Copilot / Microsoft MAI models
+  'mai-code-2-flash': { display_name: 'MAI Code 2 Flash', input: 0.30, output: 1.20, cache_read: 0.03, cache_write: 0 },
+  'raptor-mini': { display_name: 'Raptor Mini', input: 0.20, output: 0.80, cache_read: 0.02, cache_write: 0 },
+  'gpt-4o': { display_name: 'GPT-4o', input: 2.50, output: 10.0, cache_read: 1.25, cache_write: 0 },
+  'gpt-4o-mini': { display_name: 'GPT-4o Mini', input: 0.15, output: 0.60, cache_read: 0.075, cache_write: 0 },
+  'gpt-4.1-mini': { display_name: 'GPT-4.1 Mini', input: 0.40, output: 1.60, cache_read: 0.10, cache_write: 0 },
 
   // Anthropic Claude family
   'claude-opus-5-5': { display_name: 'Claude Opus 5.5', input: 5.0, output: 25.0, cache_read: 0.50, cache_write: 6.25 },
@@ -65,11 +74,15 @@ const BUILTIN_PRICING = {
   'glm-5': { display_name: 'GLM-5', input: 1.0, output: 3.2, cache_read: 0.20, cache_write: 0 },
   'glm-4.7': { display_name: 'GLM-4.7', input: 0.60, output: 2.20, cache_read: 0.11, cache_write: 0 },
   'glm-4.6': { display_name: 'GLM-4.6', input: 0.60, output: 2.20, cache_read: 0.11, cache_write: 0 },
+  'glm-4.5': { display_name: 'GLM-4.5', input: 0.55, output: 2.00, cache_read: 0.10, cache_write: 0 },
+  'kimi-k2.5': { display_name: 'Kimi K2.5', input: 0.60, output: 2.50, cache_read: 0.15, cache_write: 0 },
   'kimi-k2': { display_name: 'Kimi K2', input: 0.60, output: 2.50, cache_read: 0.15, cache_write: 0 },
   'qwen3-coder': { display_name: 'Qwen3 Coder', input: 0.30, output: 1.20, cache_read: 0.06, cache_write: 0 },
   'qwen3-max': { display_name: 'Qwen3 Max', input: 1.20, output: 6.0, cache_read: 0.24, cache_write: 0 },
   'minimax-m4': { display_name: 'MiniMax M4', input: 0.30, output: 1.20, cache_read: 0.03, cache_write: 0 },
   'minimax-m2': { display_name: 'MiniMax M2', input: 0.30, output: 1.20, cache_read: 0.03, cache_write: 0 },
+  'step-2': { display_name: 'Step-2', input: 0.50, output: 2.00, cache_read: 0.10, cache_write: 0 },
+  'mimo-v2': { display_name: 'Xiaomi MiMo V2', input: 0.25, output: 1.00, cache_read: 0.05, cache_write: 0 },
   'grok-4': { display_name: 'Grok 4', input: 3.0, output: 15.0, cache_read: 0.75, cache_write: 0 },
 };
 
@@ -77,15 +90,24 @@ const KNOWN_ENDPOINT_PROVIDERS = [
   { match: /(?:^|\.)deepseek\.com$/i, name: 'DeepSeek', category: 'cn_official', color: '#1E88E5', website: 'https://platform.deepseek.com' },
   { match: /(?:^|\.)anthropic\.com$/i, name: 'Anthropic Official', category: 'official', color: '#C2590A', website: 'https://console.anthropic.com' },
   { match: /(?:^|\.)openai\.com$/i, name: 'OpenAI Official', category: 'official', color: '#047857', website: 'https://platform.openai.com' },
+  { match: /(?:^|\.)githubcopilot\.com$|(?:^|\.)github\.com$/i, name: 'GitHub Copilot', category: 'official', color: '#0969DA', website: 'https://github.com/settings/copilot' },
   { match: /(?:^|\.)openai\.azure\.com$|(?:^|\.)cognitiveservices\.azure\.com$/i, name: 'Azure OpenAI', category: 'enterprise', color: '#0078D4', website: 'https://ai.azure.com' },
   { match: /(?:^|\.)googleapis\.com$|(?:^|\.)google\.dev$/i, name: 'Google Official', category: 'official', color: '#4285F4', website: 'https://ai.google.dev' },
   { match: /(?:^|\.)openrouter\.ai$/i, name: 'OpenRouter', category: 'aggregator', color: '#6D28D9', website: 'https://openrouter.ai' },
-  { match: /(?:^|\.)siliconflow\.cn$/i, name: '硅基流动 SiliconFlow', category: 'aggregator', color: '#4F46E5', website: 'https://siliconflow.cn' },
+  { match: /(?:^|\.)siliconflow\.(?:cn|com)$/i, name: '硅基流动 SiliconFlow', category: 'aggregator', color: '#4F46E5', website: 'https://siliconflow.cn' },
+  { match: /(?:^|\.)stepfun\.(?:com|ai)$/i, name: '阶跃星辰 StepFun', category: 'cn_official', color: '#0EA5E9', website: 'https://platform.stepfun.com' },
+  { match: /(?:^|\.)novita\.ai$/i, name: 'Novita AI', category: 'aggregator', color: '#7C3AED', website: 'https://novita.ai' },
+  { match: /(?:^|\.)xiaomimimo\.com$/i, name: '小米 MiMo', category: 'cn_official', color: '#FF6900', website: 'https://platform.xiaomimimo.com' },
+  { match: /(?:^|\.)88api\.(?:ai|net)$/i, name: '88API 中转', category: 'relay', color: '#0D9488', website: 'https://88api.ai' },
+  { match: /(?:^|\.)zenmux\.ai$/i, name: 'ZenMux', category: 'aggregator', color: '#6366F1', website: 'https://zenmux.ai' },
+  { match: /(?:^|\.)opencode\.ai$/i, name: 'OpenCode Go', category: 'aggregator', color: '#334155', website: 'https://opencode.ai' },
+  { match: /(?:^|\.)openkodo\.(?:ai|dev)$/i, name: 'OpenKodo', category: 'aggregator', color: '#0891B2', website: 'https://openkodo.ai' },
+  { match: /(?:^|\.)commandcode\.ai$/i, name: 'Command Code', category: 'aggregator', color: '#475569', website: 'https://commandcode.ai' },
   { match: /(?:^|\.)bigmodel\.cn$|(?:^|\.)z\.ai$/i, name: '智谱 GLM', category: 'cn_official', color: '#2563EB', website: 'https://open.bigmodel.cn' },
-  { match: /(?:^|\.)moonshot\.cn$|(?:^|\.)moonshot\.ai$|(?:^|\.)kimi\.com$/i, name: 'Kimi / Moonshot', category: 'cn_official', color: '#0F172A', website: 'https://platform.moonshot.cn' },
+  { match: /(?:^|\.)moonshot\.cn$|(?:^|\.)moonshot\.ai$|(?:^|\.)kimi\.com$|(?:^|\.)kimi\.ai$/i, name: 'Kimi / Moonshot', category: 'cn_official', color: '#0F172A', website: 'https://platform.moonshot.cn' },
   { match: /(?:^|\.)aliyuncs\.com$/i, name: '阿里云百炼 Qwen', category: 'cn_official', color: '#EA580C', website: 'https://bailian.console.aliyun.com' },
   { match: /(?:^|\.)volces\.com$/i, name: '火山方舟 Volcengine', category: 'cn_official', color: '#0284C7', website: 'https://console.volcengine.com' },
-  { match: /(?:^|\.)minimaxi\.com$|(?:^|\.)minimax\.chat$/i, name: 'MiniMax', category: 'cn_official', color: '#E11D48', website: 'https://platform.minimaxi.com' },
+  { match: /(?:^|\.)minimaxi\.com$|(?:^|\.)minimax\.(?:chat|cn|io)$/i, name: 'MiniMax', category: 'cn_official', color: '#E11D48', website: 'https://platform.minimaxi.com' },
   { match: /(?:^|\.)x\.ai$/i, name: 'xAI Grok', category: 'official', color: '#111827', website: 'https://x.ai' },
   { match: /(?:^|\.)groq\.com$/i, name: 'Groq', category: 'aggregator', color: '#F55036', website: 'https://console.groq.com' },
   { match: /(?:^|\.)together\.xyz$/i, name: 'Together AI', category: 'aggregator', color: '#2563EB', website: 'https://api.together.xyz' },
@@ -265,6 +287,123 @@ function detectLocalFreeEndpoint(rawUrl, providerKey = '') {
   return { isLocalFree: false, name: null };
 }
 
+function stripJsonc(text) {
+  return String(text || '').replace(/^\uFEFF/, '').replace(/^\s*\/\/.*$/gm, '');
+}
+
+/**
+ * Inspects DSH native profiles (`~/.dsh/profiles/{desktop,web,headless}/cordis.patch.yml`)
+ * and `$DSH_HOME/.credentials.yaml` (ONLY structure/flags — never returns secret values).
+ */
+export function inspectDshLocalConfig(home) {
+  const dshHome = process.env.DSH_HOME && fs.existsSync(process.env.DSH_HOME)
+    ? process.env.DSH_HOME
+    : path.win32.join(home, '.dsh');
+  const result = {
+    dsh_home: dshHome,
+    exists: fs.existsSync(dshHome),
+    provider: '',
+    model: '',
+    base_url: '',
+    has_account_grant: false,
+    account_issuer: '',
+    has_api_key: Boolean(process.env.DEEPSEEK_API_KEY),
+    profile_source: '',
+  };
+  if (!result.exists) return result;
+
+  // Check ~/.dsh/.credentials.yaml for deepseek-account-platform/default OAuth grant
+  const credPath = path.win32.join(dshHome, '.credentials.yaml');
+  if (fs.existsSync(credPath)) {
+    try {
+      const lines = fs.readFileSync(credPath, 'utf8').split(/\r?\n/);
+      let inTarget = false;
+      let targetIndent = -1;
+      for (const raw of lines) {
+        if (!raw.trim() || raw.trim().startsWith('#')) continue;
+        const indent = raw.match(/^(\s*)/)[1].length;
+        const trimmed = raw.trim();
+        if (!inTarget) {
+          if (/^['"]?deepseek-account-platform\/default['"]?\s*:/.test(trimmed)) {
+            inTarget = true;
+            targetIndent = indent;
+          }
+          continue;
+        }
+        if (indent <= targetIndent) break;
+        const tm = trimmed.match(/^token\s*:\s*['"]?([^'"]+)['"]?$/);
+        if (tm && tm[1].trim()) result.has_account_grant = true;
+        const im = trimmed.match(/^issuer\s*:\s*['"]?([^'"]+)['"]?$/);
+        if (im && im[1].trim()) result.account_issuer = im[1].trim();
+      }
+    } catch { /* ignore */ }
+  }
+
+  // Read active default model & provider from web/desktop/headless cordis.patch.yml
+  for (const prof of ['desktop', 'web', 'headless', 'acp']) {
+    const patchPath = path.win32.join(dshHome, 'profiles', prof, 'cordis.patch.yml');
+    if (!fs.existsSync(patchPath)) continue;
+    try {
+      const raw = fs.readFileSync(patchPath, 'utf8');
+      const idx = raw.indexOf('agent-default-model');
+      if (idx !== -1) {
+        const snippet = raw.slice(idx, idx + 450);
+        const pm = snippet.match(/\bprovider\s*:\s*['"]?([A-Za-z0-9_.-]+)['"]?/);
+        const mm = snippet.match(/\bmodel\s*:\s*['"]?([A-Za-z0-9_.:/-]+)['"]?/);
+        if (pm && !result.provider) result.provider = pm[1].trim();
+        if (mm && !result.model) result.model = mm[1].trim();
+        if (pm || mm) result.profile_source = `dsh-profile-${prof}`;
+      }
+      if (!result.base_url) {
+        const bm = raw.match(/\b(?:baseUrl|base_url|apiBase)\s*:\s*['"]?(https?:\/\/[^\s'"]+)['"]?/i);
+        if (bm) result.base_url = bm[1].trim();
+      }
+    } catch { /* ignore */ }
+  }
+  return result;
+}
+
+function inspectCopilotLocalConfig(home) {
+  const copilotDir = path.win32.join(home, '.copilot');
+  const out = {
+    exists: fs.existsSync(copilotDir),
+    model: '',
+    base_url: String(process.env.COPILOT_PROVIDER_BASE_URL || '').trim(),
+    source: 'copilot-native',
+  };
+  for (const fn of ['settings.json', 'config.json']) {
+    const fp = path.win32.join(copilotDir, fn);
+    if (!fs.existsSync(fp)) continue;
+    try {
+      const parsed = JSON.parse(stripJsonc(fs.readFileSync(fp, 'utf8')));
+      if (!out.model && typeof parsed.model === 'string' && parsed.model.trim()) {
+        out.model = parsed.model.trim();
+        out.source = `copilot-${fn}`;
+      }
+      if (!out.base_url && typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim()) {
+        out.base_url = parsed.baseUrl.trim();
+      }
+    } catch { /* ignore */ }
+  }
+  if (!out.model) {
+    const dbPath = path.win32.join(copilotDir, 'session-store.db');
+    if (fs.existsSync(dbPath)) {
+      let db = null;
+      try {
+        db = new DatabaseSync(dbPath, { readOnly: true });
+        const row = db.prepare('SELECT model FROM assistant_usage_events WHERE model IS NOT NULL AND model != "" ORDER BY id DESC LIMIT 1').get();
+        if (row?.model) {
+          out.model = String(row.model).trim();
+          out.source = 'copilot-session-db';
+        }
+      } catch { /* ignore */ } finally {
+        try { db?.close(); } catch { /* ignore */ }
+      }
+    }
+  }
+  return out;
+}
+
 export class ProviderPricingService {
   constructor({ config, logger }) {
     this.config = config;
@@ -277,11 +416,17 @@ export class ProviderPricingService {
 
   computeConfigFingerprint() {
     const home = process.env.USERPROFILE || os.homedir();
+    const dshHome = process.env.DSH_HOME || path.win32.join(home, '.dsh');
     const watchFiles = [
       path.win32.join(home, '.claude', 'settings.json'),
       path.win32.join(home, '.claude', '.credentials.json'),
       path.win32.join(home, '.codex', 'config.toml'),
       path.win32.join(home, '.codex', 'auth.json'),
+      path.win32.join(home, '.copilot', 'config.json'),
+      path.win32.join(home, '.copilot', 'settings.json'),
+      path.win32.join(dshHome, '.credentials.yaml'),
+      path.win32.join(dshHome, 'profiles', 'desktop', 'cordis.patch.yml'),
+      path.win32.join(dshHome, 'profiles', 'web', 'cordis.patch.yml'),
       this.overridesPath,
     ];
     return watchFiles
@@ -316,8 +461,9 @@ export class ProviderPricingService {
       display_currency: 'CNY', // 'CNY' | 'USD'
       deepseek_time_pricing: true, // Auto 50% off during DeepSeek off-peak hours (CST)
       cn_holidays: [],
-      agent_multipliers: {}, // e.g. { claude: 1.0, codex: 1.0 }
+      agent_multipliers: {}, // e.g. { claude: 1.0, codex: 1.0, dsh: 1.0 }
       custom_models: {}, // model_id -> { display_name, input, output, cache_read, cache_write }
+      custom_balance_queries: {}, // agent_id -> { enabled, label, url, auth_header, auth_prefix, balance_path, used_path, total_path, currency, divisor }
     };
     try {
       if (fs.existsSync(this.overridesPath)) {
@@ -329,6 +475,7 @@ export class ProviderPricingService {
           cn_holidays: Array.isArray(parsed.cn_holidays) ? parsed.cn_holidays : [],
           agent_multipliers: parsed.agent_multipliers && typeof parsed.agent_multipliers === 'object' ? parsed.agent_multipliers : {},
           custom_models: parsed.custom_models && typeof parsed.custom_models === 'object' ? parsed.custom_models : {},
+          custom_balance_queries: parsed.custom_balance_queries && typeof parsed.custom_balance_queries === 'object' ? parsed.custom_balance_queries : {},
         };
       }
     } catch {
@@ -370,6 +517,30 @@ export class ProviderPricingService {
             output: Math.max(0, Number(cfg.output) || 0),
             cache_read: Math.max(0, Number(cfg.cache_read) || 0),
             cache_write: Math.max(0, Number(cfg.cache_write) || 0),
+          };
+        }
+      }
+    }
+    if (patch.custom_balance_queries && typeof patch.custom_balance_queries === 'object') {
+      for (const [aid, cfg] of Object.entries(patch.custom_balance_queries)) {
+        const key = String(aid || '').trim().toLowerCase();
+        if (!key) continue;
+        if (cfg === null || cfg.enabled === false && !cfg.url) {
+          delete cur.custom_balance_queries[key];
+        } else if (typeof cfg === 'object') {
+          const urlStr = String(cfg.url || '').trim();
+          if (urlStr && !/^https?:\/\//i.test(urlStr)) continue;
+          cur.custom_balance_queries[key] = {
+            enabled: cfg.enabled !== false && Boolean(urlStr),
+            label: String(cfg.label || '').trim().slice(0, 48),
+            url: urlStr.slice(0, 320),
+            auth_header: String(cfg.auth_header || 'Authorization').trim().slice(0, 64),
+            auth_prefix: cfg.auth_prefix === undefined ? 'Bearer ' : String(cfg.auth_prefix).slice(0, 32),
+            balance_path: String(cfg.balance_path || 'data.total_available').trim().slice(0, 120),
+            used_path: String(cfg.used_path || '').trim().slice(0, 120),
+            total_path: String(cfg.total_path || '').trim().slice(0, 120),
+            currency: String(cfg.currency || 'CNY').trim().toUpperCase().slice(0, 8) || 'CNY',
+            divisor: Number(cfg.divisor) > 0 ? Number(cfg.divisor) : 1,
           };
         }
       }
@@ -511,6 +682,38 @@ export class ProviderPricingService {
     const agyProvName = 'Google Antigravity';
     const agyMultiplier = Number(this.overrides.agent_multipliers.agy) || 1.0;
 
+    // ---- 4. GitHub Copilot CLI provider (~/.copilot/config.json + session-store.db) ----
+    const copilotInfo = inspectCopilotLocalConfig(home);
+    const copilotIsThirdParty = Boolean(copilotInfo.base_url && !/github(?:copilot)?\.com/i.test(copilotInfo.base_url));
+    const copilotBaseProv = classifyProviderByUrl(copilotInfo.base_url, {
+      name: 'GitHub Copilot 订阅',
+      category: 'official',
+      color: '#0969DA',
+      website: 'https://github.com/settings/copilot',
+      default_url: 'https://api.githubcopilot.com',
+    });
+    const copilotMultiplier = Number(this.overrides.agent_multipliers.copilot) || 1.0;
+
+    // ---- 5. DeepSeek Harness (DSH) provider (~/.dsh/.credentials.yaml + profiles/*/cordis.patch.yml) ----
+    const dshInfo = inspectDshLocalConfig(home);
+    const dshUsesAccount = dshInfo.provider === 'deepseek-account' || (!dshInfo.base_url && dshInfo.has_account_grant);
+    const dshActualModel = dshInfo.model || 'deepseek-flash';
+    const dshEffectiveUrl = dshInfo.base_url || (dshUsesAccount ? (dshInfo.account_issuer || 'https://platform.deepseek.com') : 'https://api.deepseek.com');
+    const dshLocalFree = detectLocalFreeEndpoint(dshEffectiveUrl, dshInfo.provider);
+    const dshBaseProv = classifyProviderByUrl(dshEffectiveUrl, {
+      name: dshUsesAccount ? 'DeepSeek 平台账号 (DSH)' : 'DeepSeek API (DSH)',
+      category: 'cn_official',
+      color: '#0D9488',
+      website: 'https://platform.deepseek.com',
+      default_url: 'https://platform.deepseek.com',
+    });
+    const dshProvName = dshLocalFree.isLocalFree
+      ? dshLocalFree.name
+      : dshUsesAccount
+        ? 'DeepSeek 平台账号 (DSH)'
+        : dshBaseProv.name;
+    const dshMultiplier = Number(this.overrides.agent_multipliers.dsh) || 1.0;
+
     const buildAgentProvider = ({
       agentId,
       providerName,
@@ -637,6 +840,41 @@ export class ProviderPricingService {
         costMultiplier: agyMultiplier,
         source: 'agy-native',
       }),
+      copilot: buildAgentProvider({
+        agentId: 'copilot',
+        providerName: copilotIsThirdParty ? copilotBaseProv.name : 'GitHub Copilot',
+        category: copilotBaseProv.category,
+        color: '#0969DA',
+        baseUrl: copilotInfo.base_url || 'https://api.githubcopilot.com',
+        host: copilotBaseProv.host || 'api.githubcopilot.com',
+        wireFormat: 'copilot-native',
+        isThirdParty: copilotIsThirdParty,
+        isSubscription: !copilotIsThirdParty,
+        authMode: copilotIsThirdParty ? 'byok-api-key' : 'github-copilot-oauth',
+        cliDefaultModel: copilotInfo.model || 'gpt-4.1',
+        actualModel: copilotInfo.model || 'gpt-4.1',
+        authConfigured: copilotInfo.exists || copilotIsThirdParty,
+        costMultiplier: copilotMultiplier,
+        source: copilotInfo.source,
+      }),
+      dsh: buildAgentProvider({
+        agentId: 'dsh',
+        providerName: dshProvName,
+        category: dshBaseProv.category,
+        color: '#0D9488',
+        baseUrl: dshEffectiveUrl,
+        host: dshBaseProv.host || (dshUsesAccount ? 'platform.deepseek.com' : 'api.deepseek.com'),
+        wireFormat: dshUsesAccount ? 'deepseek-account' : 'deepseek-api',
+        isThirdParty: Boolean(dshInfo.base_url && !/deepseek\.com/i.test(dshInfo.base_url)),
+        isSubscription: false,
+        isLocalFree: dshLocalFree.isLocalFree,
+        authMode: dshUsesAccount ? 'deepseek-account-oauth' : (dshLocalFree.isLocalFree ? 'local' : 'api-key'),
+        cliDefaultModel: dshActualModel,
+        actualModel: dshActualModel,
+        authConfigured: dshInfo.has_account_grant || dshInfo.has_api_key || dshLocalFree.isLocalFree,
+        costMultiplier: dshMultiplier,
+        source: dshInfo.profile_source || (dshInfo.has_account_grant ? 'dsh-credentials' : 'dsh-default'),
+      }),
     };
 
     return this.providers;
@@ -659,7 +897,11 @@ export class ProviderPricingService {
       return prov?.actual_model || 'claude-opus-4-6';
     }
     if (ov) return ov;
-    return prov?.actual_model || (agentId === 'codex' ? 'gpt-5.3-codex' : 'gemini-4-neon-high');
+    if (prov?.actual_model) return prov.actual_model;
+    if (agentId === 'codex') return 'gpt-5.3-codex';
+    if (agentId === 'copilot') return 'gpt-4.1';
+    if (agentId === 'dsh') return 'deepseek-flash';
+    return 'gemini-4-neon-high';
   }
 
   /**
