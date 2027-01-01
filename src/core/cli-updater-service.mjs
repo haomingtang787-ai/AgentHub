@@ -232,12 +232,12 @@ export class CliUpdaterService {
       label = 'npm install -g @openai/codex@latest';
     } else if (agentId === 'agy') {
       cmd = a.resolved_command;
-      args = ['update'];
+      args = [...(Array.isArray(a.resolved_args) ? a.resolved_args : []), 'update'];
       label = 'agy update';
       // agy.exe binary is ~330MB; give generous timeout so downloads never time out mid-flight
       timeoutMs = 300000;
     } else if (agentId === 'copilot') {
-      const copIsVscodeShim = /vscode|copilot-shim/i.test(a.resolved_from || '') || /Microsoft VS Code/i.test(a.resolved_command || '');
+      const copIsVscodeShim = /vscode|copilot-shim/i.test(a.resolved_from || '') || /(?:Microsoft VS Code|copilot-shim)/i.test(a.resolved_command || '');
       if (copIsVscodeShim) {
         throw Object.assign(new Error('当前 Copilot CLI 来自 VS Code 内置 shim，请直接通过 VS Code 扩展自动更新'), { status: 400 });
       }
@@ -266,12 +266,15 @@ export class CliUpdaterService {
         // Release Windows .exe file lock held by lingering `agy server` before self-replacement
         await this.stopAgyServerBeforeUpdate(cmd);
       }
-      return execFileAsync(cmd, args, {
+      const isCmd = /\.(cmd|bat)$/i.test(cmd);
+      const execCmd = isCmd ? (process.env.ComSpec || 'cmd.exe') : cmd;
+      const execArgs = isCmd ? ['/d', '/s', '/c', `"${cmd}" ${args.map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(' ')}`] : args;
+      return execFileAsync(execCmd, execArgs, {
         encoding: 'utf8',
         timeout: timeoutMs,
         maxBuffer: 8 * 1024 * 1024,
         windowsHide: true,
-        shell: /\.(cmd|bat)$/i.test(cmd),
+        windowsVerbatimArguments: isCmd,
       });
     };
 
@@ -307,7 +310,8 @@ export class CliUpdaterService {
     if (agentId === 'agy') {
       const probed = await this.probeBinaryVersion(a.resolved_command);
       if (probed) postVersion = probed;
-      if (postVersion) {
+      // Only mark as verified latest when CLI actually confirmed up-to-date OR version visibly upgraded
+      if (postVersion && (alreadyLatest || postVersion !== a.detected_version)) {
         this.recordVerifiedLatest('agy', postVersion);
       }
     }

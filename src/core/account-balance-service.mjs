@@ -262,12 +262,36 @@ function curlJsonViaStdin(url, headers = {}, { timeoutSec = 8, direct = true, no
       .join('\n');
 
     const child = spawn('curl.exe', args, { windowsHide: true });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
-    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
-    child.on('error', (err) => resolve({ ok: false, status: 0, json: null, error: err?.message || 'curl 不可用' }));
+    const outChunks = [];
+    let outBytes = 0;
+    const errChunks = [];
+    let errBytes = 0;
+    let settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(killTimer);
+      resolve(res);
+    };
+    const killTimer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      finish({ ok: false, status: 0, json: null, error: '查询超时' });
+    }, (timeoutSec + 2) * 1000);
+    child.stdin.on('error', () => {});
+    child.stdout.on('error', () => {});
+    child.stderr.on('error', () => {});
+    child.stdout.on('data', (d) => {
+      outBytes += d.length;
+      if (outBytes <= 2 * 1024 * 1024) outChunks.push(d);
+    });
+    child.stderr.on('data', (d) => {
+      errBytes += d.length;
+      if (errBytes <= 64 * 1024) errChunks.push(d);
+    });
+    child.on('error', (err) => finish({ ok: false, status: 0, json: null, error: err?.message || 'curl 不可用' }));
     child.on('close', (code) => {
+      const stdout = Buffer.concat(outChunks).toString('utf8');
+      const stderr = Buffer.concat(errChunks).toString('utf8');
       const markerIdx = stdout.lastIndexOf('\n__HTTP_STATUS__:');
       let bodyText = stdout;
       let status = 0;
@@ -276,13 +300,13 @@ function curlJsonViaStdin(url, headers = {}, { timeoutSec = 8, direct = true, no
         status = Number(stdout.slice(markerIdx + '\n__HTTP_STATUS__:'.length).trim()) || 0;
       }
       if (code !== 0 && status === 0) {
-        resolve({ ok: false, status: 0, json: null, error: (stderr || '网络连接失败').trim().slice(0, 140) });
+        finish({ ok: false, status: 0, json: null, error: (stderr || '网络连接失败').trim().slice(0, 140) });
         return;
       }
       let json = null;
       try { json = JSON.parse(bodyText.replace(/^\uFEFF/, '')); } catch { /* non-json */ }
       const ok = status >= 200 && status < 300 && json !== null;
-      resolve({
+      finish({
         ok,
         status,
         json,
@@ -318,8 +342,10 @@ async function fetchJsonWithTimeout(url, headers = {}, timeoutMs = 7500, { noRed
     if (res.ok && json !== null) {
       return { ok: true, status: res.status, json };
     }
-    // Auth failure or structured API error JSON -> definitive result, don't mask with retries
-    if (res.status === 401 || res.status === 403 || (res.status >= 400 && json !== null)) {
+    // Auth / rate-limit / proxy-auth / redirect-blocked or structured error JSON -> don't retry across 3 transports
+    if (res.status === 401 || res.status === 403 || res.status === 407 || res.status === 429
+      || (noRedirect && res.status >= 300 && res.status < 400)
+      || (res.status >= 400 && json !== null)) {
       return { ok: false, status: res.status, json, error: `HTTP ${res.status}` };
     }
     fetchErr = `HTTP ${res.status}`;
@@ -444,7 +470,7 @@ async function queryProviderBalance({ host, providerName, baseUrl, token, custom
   }
 
   // 1. DeepSeek Official (`GET https://api.deepseek.com/user/balance`)
-  if (h.includes('deepseek.com')) {
+  if (/(?:^|\.)deepseek\.com$/i.test(h)) {
     const res = await fetchJsonWithTimeout('https://api.deepseek.com/user/balance', {
       Authorization: `Bearer ${token}`,
     });
@@ -519,8 +545,8 @@ async function queryProviderBalance({ host, providerName, baseUrl, token, custom
   }
 
   // 3. Moonshot / Kimi Pay-as-you-go (`GET <origin>/v1/users/me/balance`)
-  if (h.includes('moonshot.cn') || h.includes('moonshot.ai')) {
-    const apiOrigin = h.includes('moonshot.ai') ? 'https://api.moonshot.ai' : 'https://api.moonshot.cn';
+  if (/(?:^|\.)moonshot\.(?:cn|ai)$/i.test(h)) {
+    const apiOrigin = /(?:^|\.)moonshot\.ai$/i.test(h) ? 'https://api.moonshot.ai' : 'https://api.moonshot.cn';
     const res = await fetchJsonWithTimeout(`${apiOrigin}/v1/users/me/balance`, {
       Authorization: `Bearer ${token}`,
     });
@@ -534,7 +560,7 @@ async function queryProviderBalance({ host, providerName, baseUrl, token, custom
       ok: true,
       provider_name: providerName || 'Moonshot / Kimi',
       is_available: total > 0,
-      currency: h.includes('moonshot.ai') ? 'USD' : 'CNY',
+      currency: /(?:^|\.)moonshot\.ai$/i.test(h) ? 'USD' : 'CNY',
       total_balance: total,
       topped_up_balance: Number(d.cash_balance ?? 0),
       granted_balance: Number(d.voucher_balance ?? 0),
@@ -542,8 +568,8 @@ async function queryProviderBalance({ host, providerName, baseUrl, token, custom
   }
 
   // 4. SiliconFlow CN & EN (`GET https://api.siliconflow.{cn,com}/v1/user/info`)
-  if (h.includes('siliconflow.cn') || h.includes('siliconflow.com')) {
-    const isCn = h.includes('siliconflow.cn');
+  if (/(?:^|\.)siliconflow\.(?:cn|com)$/i.test(h)) {
+    const isCn = /(?:^|\.)siliconflow\.cn$/i.test(h);
     const res = await fetchJsonWithTimeout(`https://api.siliconflow.${isCn ? 'cn' : 'com'}/v1/user/info`, {
       Authorization: `Bearer ${token}`,
     });
@@ -565,7 +591,7 @@ async function queryProviderBalance({ host, providerName, baseUrl, token, custom
   }
 
   // 5. OpenRouter (`GET /api/v1/credits` + automatic 403 fallback to `/api/v1/key`)
-  if (h.includes('openrouter.ai')) {
+  if (/(?:^|\.)openrouter\.ai$/i.test(h)) {
     const res = await fetchJsonWithTimeout('https://openrouter.ai/api/v1/credits', {
       Authorization: `Bearer ${token}`,
     });
@@ -613,7 +639,7 @@ async function queryProviderBalance({ host, providerName, baseUrl, token, custom
   }
 
   // 6. StepFun (`GET https://api.stepfun.com/v1/accounts`)
-  if (h.includes('stepfun.com') || h.includes('stepfun.ai')) {
+  if (/(?:^|\.)stepfun\.(?:com|ai)$/i.test(h)) {
     const res = await fetchJsonWithTimeout('https://api.stepfun.com/v1/accounts', {
       Authorization: `Bearer ${token}`,
     });
@@ -634,7 +660,7 @@ async function queryProviderBalance({ host, providerName, baseUrl, token, custom
   }
 
   // 7. Novita AI (`GET https://api.novita.ai/v3/user/balance`, unit = 0.0001 USD)
-  if (h.includes('novita.ai')) {
+  if (/(?:^|\.)novita\.ai$/i.test(h)) {
     const res = await fetchJsonWithTimeout('https://api.novita.ai/v3/user/balance', {
       Authorization: `Bearer ${token}`,
     });
@@ -668,7 +694,10 @@ async function queryProviderBalance({ host, providerName, baseUrl, token, custom
           const pctUsed = parseNum(l.percentage);
           if (pctUsed === null) return null;
           const remPct = Math.max(0, Math.min(100, Number((100 - pctUsed).toFixed(1))));
-          const resetIso = l.nextResetTime ? new Date(Number(l.nextResetTime)).toISOString() : null;
+          const rawTs = l.nextResetTime;
+          const nTs = Number(rawTs);
+          const dObj = Number.isFinite(nTs) && nTs > 0 ? new Date(nTs < 1e12 ? nTs * 1000 : nTs) : (rawTs ? new Date(rawTs) : null);
+          const resetIso = dObj && Number.isFinite(dObj.getTime()) ? dObj.toISOString() : null;
           return {
             window: l.type === 'TOKENS_LIMIT' ? '5h' : 'weekly',
             name: l.type === 'TOKENS_LIMIT' ? '5 小时 Token 额度剩余' : '套餐周期额度剩余',
@@ -704,7 +733,10 @@ async function queryProviderBalance({ host, providerName, baseUrl, token, custom
       const total = parseNum(first.current_interval_total_count) ?? 0;
       const used = parseNum(first.current_interval_usage_count) ?? 0;
       const remPct = total > 0 ? Math.max(0, Math.min(100, Number((((total - used) / total) * 100).toFixed(1)))) : 0;
-      const resetIso = first.end_time ? new Date(Number(first.end_time)).toISOString() : null;
+      const rawEnd = first.end_time;
+      const nEnd = Number(rawEnd);
+      const dEnd = Number.isFinite(nEnd) && nEnd > 0 ? new Date(nEnd < 1e12 ? nEnd * 1000 : nEnd) : (rawEnd ? new Date(rawEnd) : null);
+      const resetIso = dEnd && Number.isFinite(dEnd.getTime()) ? dEnd.toISOString() : null;
       return {
         supported: true,
         ok: true,
@@ -860,23 +892,27 @@ export class AccountBalanceService {
     }
 
     // 2. Codex CLI token (~/.codex/config.toml + ~/.codex/auth.json + env)
+    // Never fall back to OPENAI_API_KEY when an explicit custom non-OpenAI model_provider is active!
     let codexToken = '';
+    let codexHasCustomProvider = false;
     const codexTomlPath = path.win32.join(home, '.codex', 'config.toml');
     if (fs.existsSync(codexTomlPath)) {
       try {
-        codexToken = parseCodexActiveAuth(fs.readFileSync(codexTomlPath, 'utf8')).token;
+        const parsed = parseCodexActiveAuth(fs.readFileSync(codexTomlPath, 'utf8'));
+        codexToken = parsed.token;
+        codexHasCustomProvider = Boolean(parsed.baseUrl && !/(?:^|\.)openai\.com$/i.test(safeOriginFromUrl(parsed.baseUrl)?.replace(/^https?:\/\//i, '') || ''));
       } catch { /* ignore */ }
     }
-    if (!codexToken) {
+    if (!codexToken && !codexHasCustomProvider) {
       const codexAuthPath = path.win32.join(home, '.codex', 'auth.json');
       if (fs.existsSync(codexAuthPath)) {
         try {
-          const a = JSON.parse(fs.readFileSync(codexAuthPath, 'utf8'));
+          const a = JSON.parse(fs.readFileSync(codexAuthPath, 'utf8').replace(/^\uFEFF/, ''));
           codexToken = String(a.OPENAI_API_KEY || a.api_key || '').trim();
         } catch { /* ignore */ }
       }
     }
-    if (!codexToken) {
+    if (!codexToken && !codexHasCustomProvider) {
       codexToken = String(process.env.OPENAI_API_KEY || '').trim();
     }
 

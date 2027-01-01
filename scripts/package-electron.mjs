@@ -10,22 +10,35 @@ const root = path.win32.resolve(__dirname, '..');
 const outDir = path.win32.join(root, 'dist');
 const pkg = JSON.parse(fs.readFileSync(path.win32.join(root, 'package.json'), 'utf8'));
 const appVersion = String(pkg.version || '1.0.0').trim();
-const electronVersion = '37.10.3';
+const installedElectronPkg = path.win32.join(root, 'node_modules', 'electron', 'package.json');
+const electronVersion = (() => {
+  try {
+    if (fs.existsSync(installedElectronPkg)) {
+      return String(JSON.parse(fs.readFileSync(installedElectronPkg, 'utf8')).version).trim();
+    }
+  } catch { /* fallback */ }
+  return String(pkg.devDependencies?.electron || '37.10.3').replace(/^[^\d]*/, '').trim();
+})();
 
 // Auto-use local Electron zip cache when available so packaging succeeds 100% offline!
 function findCachedElectronZipDir(ver) {
   const localAppData = process.env.LOCALAPPDATA || path.win32.join(process.env.USERPROFILE || os.homedir(), 'AppData', 'Local');
-  const cacheRoot = path.win32.join(localAppData, 'electron', 'Cache');
+  const cacheRoots = [
+    process.env.electron_config_cache,
+    path.win32.join(localAppData, 'electron', 'Cache'),
+  ].filter(Boolean);
   const targetName = `electron-v${ver}-win32-x64.zip`;
-  if (!fs.existsSync(cacheRoot)) return null;
-  if (fs.existsSync(path.win32.join(cacheRoot, targetName))) return cacheRoot;
-  try {
-    for (const ent of fs.readdirSync(cacheRoot, { withFileTypes: true })) {
-      if (!ent.isDirectory()) continue;
-      const sub = path.win32.join(cacheRoot, ent.name);
-      if (fs.existsSync(path.win32.join(sub, targetName))) return sub;
-    }
-  } catch { /* ignore */ }
+  for (const cacheRoot of cacheRoots) {
+    if (!fs.existsSync(cacheRoot)) continue;
+    if (fs.existsSync(path.win32.join(cacheRoot, targetName))) return cacheRoot;
+    try {
+      for (const ent of fs.readdirSync(cacheRoot, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        const sub = path.win32.join(cacheRoot, ent.name);
+        if (fs.existsSync(path.win32.join(sub, targetName))) return sub;
+      }
+    } catch { /* ignore */ }
+  }
   return null;
 }
 
@@ -42,7 +55,9 @@ const appPaths = await packager({
   overwrite: true,
   asar: false, // Keep src/mcp/mcp-stdio-server.mjs directly executable by external Claude/Codex CLIs!
   prune: true,
-  icon: path.win32.join(root, 'desktop', 'icon.ico'),
+  icon: fs.existsSync(path.win32.join(root, 'desktop', 'icon.ico'))
+    ? path.win32.join(root, 'desktop', 'icon.ico')
+    : undefined,
   appVersion,
   win32metadata: {
     CompanyName: 'AgentHub',
@@ -55,6 +70,9 @@ const appPaths = await packager({
     /^\/data-verify.*($|\/)/,
     /^\/\.git($|\/)/,
     /^\/docs($|\/)/,
+    /^\/\.env($|\.)/i,
+    /\.log$/i,
+    /\.sqlite(-wal|-shm)?$/i,
     /^\/启动群聊网关\.cmd$/,
     /^\/停止群聊网关\.cmd$/,
   ],

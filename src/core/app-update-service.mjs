@@ -192,6 +192,7 @@ export class AppUpdateService {
       custom_font_family: '',
       prose_font_size: 15,
       auto_check_updates: false,
+      close_to_tray: true,
       updated_at: null,
     };
     try {
@@ -205,6 +206,7 @@ export class AppUpdateService {
           custom_font_family: String(parsed.custom_font_family || '').trim().slice(0, 120),
           prose_font_size: Number.isFinite(pSize) && pSize >= 12 && pSize <= 20 ? pSize : defaults.prose_font_size,
           auto_check_updates: Boolean(parsed.auto_check_updates),
+          close_to_tray: typeof parsed.close_to_tray === 'boolean' ? parsed.close_to_tray : true,
           updated_at: parsed.updated_at || null,
         };
       }
@@ -247,6 +249,9 @@ export class AppUpdateService {
     }
     if (patch.auto_check_updates !== undefined) {
       cur.auto_check_updates = Boolean(patch.auto_check_updates);
+    }
+    if (patch.close_to_tray !== undefined) {
+      cur.close_to_tray = Boolean(patch.close_to_tray);
     }
     cur.updated_at = nowIso();
     fs.mkdirSync(path.win32.dirname(this.settingsPath), { recursive: true });
@@ -300,6 +305,7 @@ export class AppUpdateService {
       custom_font_family: this.settings.custom_font_family,
       prose_font_size: this.settings.prose_font_size,
       auto_check_updates: this.settings.auto_check_updates,
+      close_to_tray: this.settings.close_to_tray,
       data_dir: this.config.storage.data_dir,
       install_dir: this.getInstallTargetDir(),
       node_version: process.version,
@@ -388,114 +394,145 @@ export class AppUpdateService {
    * while preserving %LOCALAPPDATA%\AgentHubGateway user data, then relaunches AgentHub.exe.
    */
   async downloadAndApplyUpdate({ force = false } = {}) {
-    const check = await this.checkForUpdates();
-    if (!check.asset?.download_url) {
-      throw Object.assign(new Error('当前 Release 未包含 Windows ZIP 安装包，请打开 GitHub 页面手动下载'), { status: 400 });
+    if (this.applyInFlight) {
+      throw Object.assign(new Error('已有更新任务正在下载或安装中，请勿重复点击'), { status: 409 });
     }
-    if (!force && !check.has_update) {
-      throw Object.assign(new Error(`当前已是最新版本 v${check.current_version}`), { status: 400 });
-    }
-
-    const updatesDir = path.win32.join(this.config.storage.data_dir, 'updates');
-    fs.mkdirSync(updatesDir, { recursive: true });
-    const zipPath = path.win32.join(updatesDir, path.win32.basename(check.asset.name));
-
-    // Download release zip via resilient Windows transport
+    this.applyInFlight = true;
     try {
-      await downloadFileResilient(check.asset.download_url, zipPath, {
-        userAgent: `AgentHub/${this.pkgMeta.version}`,
-        timeoutMs: 180000,
-      });
-    } catch (err) {
-      throw Object.assign(new Error(`下载安装包失败: ${err.message}`), { status: 502 });
-    }
+      const check = await this.checkForUpdates();
+      if (!check.asset?.download_url) {
+        throw Object.assign(new Error('当前 Release 未包含 Windows ZIP 安装包，请打开 GitHub 页面手动下载'), { status: 400 });
+      }
+      if (!force && !check.has_update) {
+        throw Object.assign(new Error(`当前已是最新版本 v${check.current_version}`), { status: 400 });
+      }
 
-    // Verify SHA-256 if SHA256SUMS.txt exists on the Release
-    let verifiedSha256 = await sha256File(zipPath);
-    if (check.sha256_url) {
+      const updatesDir = path.win32.join(this.config.storage.data_dir, 'updates');
+      fs.mkdirSync(updatesDir, { recursive: true });
+      const safeAssetName = path.win32.basename(check.asset.name);
+      const zipPath = path.win32.join(updatesDir, safeAssetName);
+
+      // Download release zip via resilient Windows transport
       try {
+        await downloadFileResilient(check.asset.download_url, zipPath, {
+          userAgent: `AgentHub/${this.pkgMeta.version}`,
+          timeoutMs: 180000,
+        });
+      } catch (err) {
+        throw Object.assign(new Error(`下载安装包失败: ${err.message}`), { status: 502 });
+      }
+
+      // Fail-closed SHA-256 verification whenever SHA256SUMS.txt is published on the Release
+      const verifiedSha256 = await sha256File(zipPath);
+      if (check.sha256_url) {
         const sRes = await fetchTextResilient(check.sha256_url, {
           headers: { 'User-Agent': `AgentHub/${this.pkgMeta.version}` },
           timeoutMs: 12000,
         });
-        if (sRes.status >= 200 && sRes.status < 300) {
-          const lines = sRes.text.split(/\r?\n/);
-          const matchLine = lines.find((l) => l.toLowerCase().includes(check.asset.name.toLowerCase()));
-          if (matchLine) {
-            const expected = matchLine.trim().split(/\s+/)[0].toLowerCase();
-            if (/^[a-f0-9]{64}$/.test(expected) && expected !== verifiedSha256) {
-              fs.unlinkSync(zipPath);
-              throw Object.assign(new Error('安装包 SHA-256 校验失败，已终止更新以保护系统安全'), { status: 502 });
-            }
-          }
+        if (sRes.status < 200 || sRes.status >= 300 || !sRes.text) {
+          try { fs.unlinkSync(zipPath); } catch { /* ignore */ }
+          throw Object.assign(new Error('无法获取安装包 SHA-256 校验文件，已中止更新以保护系统安全'), { status: 502 });
         }
-      } catch (err) {
-        if (err.status === 502) throw err;
+        const matchLine = sRes.text.split(/\r?\n/).find((l) => l.toLowerCase().includes(safeAssetName.toLowerCase()));
+        const expected = matchLine ? matchLine.trim().split(/\s+/)[0].toLowerCase() : '';
+        if (!/^[a-f0-9]{64}$/.test(expected)) {
+          try { fs.unlinkSync(zipPath); } catch { /* ignore */ }
+          throw Object.assign(new Error('SHA-256 校验文件缺少有效条目，已中止更新以保护系统安全'), { status: 502 });
+        }
+        if (expected !== verifiedSha256) {
+          try { fs.unlinkSync(zipPath); } catch { /* ignore */ }
+          throw Object.assign(new Error('安装包 SHA-256 校验不匹配，已终止更新以保护系统安全'), { status: 502 });
+        }
       }
+
+      const installDir = this.getInstallTargetDir();
+      const logPath = path.win32.join(updatesDir, 'update.log');
+      const helperPath = path.win32.join(updatesDir, 'apply-update.ps1');
+      const helperScript = [
+        '#Requires -Version 5.1',
+        'param(',
+        '  [Parameter(Mandatory=$true)][string]$ZipPath,',
+        '  [Parameter(Mandatory=$true)][string]$InstallDir,',
+        '  [Parameter(Mandatory=$true)][string]$LogPath',
+        ')',
+        "$ErrorActionPreference = 'Stop'",
+        'function Log($m) { Add-Content -LiteralPath $LogPath -Value ("[" + (Get-Date -Format "o") + "] " + $m) -Encoding UTF8 }',
+        'try {',
+        '  Log "Starting overwrite update to $InstallDir"',
+        '  $normDir = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd("\\")',
+        '  $driveRoot = [System.IO.Path]::GetPathRoot($normDir).TrimEnd("\\")',
+        '  if (-not $normDir -or $normDir.Equals($driveRoot, [System.StringComparison]::OrdinalIgnoreCase) -or (-not $normDir.EndsWith("\\AgentHub", [System.StringComparison]::OrdinalIgnoreCase))) {',
+        '    throw "Refusing unsafe update target: $normDir"',
+        '  }',
+        '  Start-Sleep -Milliseconds 1200',
+        '  $targetExe = Join-Path $normDir "AgentHub.exe"',
+        '  Get-Process -Name "AgentHub" -ErrorAction SilentlyContinue | Where-Object { try { (-not $_.Path) -or $_.Path.Equals($targetExe, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false } } | Stop-Process -Force -ErrorAction SilentlyContinue',
+        '  $pidFile = Join-Path $env:LOCALAPPDATA "AgentHubGateway\\data\\gateway.pid.json"',
+        '  if (Test-Path -LiteralPath $pidFile) {',
+        '    try {',
+        '      $pidObj = Get-Content -LiteralPath $pidFile -Raw -Encoding UTF8 | ConvertFrom-Json',
+        '      if ($pidObj.pid) {',
+        '        $gp = Get-Process -Id ([int]$pidObj.pid) -ErrorAction SilentlyContinue',
+        '        if ($gp -and $gp.ProcessName -match "^(node|AgentHub)$") { & taskkill.exe /PID ([int]$pidObj.pid) /T /F 2>$null | Out-Null }',
+        '      }',
+        '    } catch { }',
+        '  }',
+        '  Start-Sleep -Milliseconds 900',
+        '  $stageDir = Join-Path (Split-Path -Parent $ZipPath) ("stage-" + [guid]::NewGuid().ToString("N"))',
+        '  New-Item -ItemType Directory -Path $stageDir -Force | Out-Null',
+        '  Add-Type -AssemblyName System.IO.Compression.FileSystem',
+        '  [System.IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $stageDir)',
+        '  $srcRoot = $stageDir',
+        '  if (-not (Test-Path -LiteralPath (Join-Path $srcRoot "AgentHub.exe"))) {',
+        '    $nested = Get-ChildItem -LiteralPath $stageDir -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName "AgentHub.exe") } | Select-Object -First 1',
+        '    if ($nested) { $srcRoot = $nested.FullName }',
+        '  }',
+        '  if (-not (Test-Path -LiteralPath (Join-Path $srcRoot "AgentHub.exe"))) { throw "AgentHub.exe missing inside update archive" }',
+        '  New-Item -ItemType Directory -Path $normDir -Force | Out-Null',
+        '  & robocopy.exe $srcRoot $normDir /MIR /XD data config /R:3 /W:1 /NFL /NDL /NJH /NJS /NC /NS | Out-Null',
+        '  if ($LASTEXITCODE -ge 8) { throw "robocopy failed with exit code $LASTEXITCODE" }',
+        '  Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue',
+        '  Remove-Item -LiteralPath $ZipPath -Force -ErrorAction SilentlyContinue',
+        '  Log "Update succeeded, relaunching AgentHub.exe"',
+        '  Start-Process -FilePath (Join-Path $normDir "AgentHub.exe") -WorkingDirectory $normDir',
+        '} catch {',
+        '  Log ("UPDATE FAILED: " + $_.Exception.Message)',
+        '  if (Test-Path -LiteralPath (Join-Path $InstallDir "AgentHub.exe")) { Start-Process -FilePath (Join-Path $InstallDir "AgentHub.exe") -WorkingDirectory $InstallDir }',
+        '  exit 1',
+        '}',
+      ].join('\r\n');
+
+      // Write with UTF-8 BOM so Windows PowerShell 5.1 reads Chinese paths reliably
+      fs.writeFileSync(helperPath, `\uFEFF${helperScript}`, 'utf8');
+
+      this.permissionService?.audit({
+        traceId: `app_upd_${Date.now()}`,
+        taskId: null,
+        actorId: 'user',
+        action: 'app.update_apply',
+        resource: `${check.tag_name} -> ${installDir}`,
+        decision: 'allow',
+        reason: `Verified update archive SHA-256 ${verifiedSha256.slice(0, 16)}... and launched Windows overwrite installer`,
+      });
+
+      const child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', helperPath, '-ZipPath', zipPath, '-InstallDir', installDir, '-LogPath', logPath],
+        { detached: true, stdio: 'ignore', windowsHide: true }
+      );
+      child.on('error', (err) => this.logger?.error?.('app_update.spawn_failed', { error: err?.message }));
+      child.unref();
+
+      return {
+        ok: true,
+        target_version: check.latest_version,
+        install_dir: installDir,
+        sha256: verifiedSha256,
+        log_path: logPath,
+        should_quit: true,
+      };
+    } finally {
+      this.applyInFlight = false;
     }
-
-    const installDir = this.getInstallTargetDir();
-    const helperPath = path.win32.join(updatesDir, 'apply-update.ps1');
-    const helperScript = `
-#Requires -Version 5.1
-param(
-  [Parameter(Mandatory=$true)][string]$ZipPath,
-  [Parameter(Mandatory=$true)][string]$InstallDir
-)
-$ErrorActionPreference = 'Stop'
-Start-Sleep -Milliseconds 1200
-
-# Stop any running AgentHub Electron / gateway processes cleanly
-Get-Process -Name 'AgentHub' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 900
-
-$stageDir = Join-Path (Split-Path -Parent $ZipPath) ('stage-' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
-if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
-Expand-Archive -LiteralPath $ZipPath -DestinationPath $stageDir -Force
-
-# Support zip containing either top-level AgentHub.exe or nested AgentHub-win32-x64\\AgentHub.exe
-$srcRoot = $stageDir
-if (-not (Test-Path -LiteralPath (Join-Path $srcRoot 'AgentHub.exe'))) {
-  $nested = Get-ChildItem -LiteralPath $stageDir -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'AgentHub.exe') } | Select-Object -First 1
-  if ($nested) { $srcRoot = $nested.FullName }
-}
-if (-not (Test-Path -LiteralPath (Join-Path $srcRoot 'AgentHub.exe'))) {
-  throw "AgentHub.exe not found inside update archive"
-}
-
-New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-& robocopy.exe $srcRoot $InstallDir /MIR /R:3 /W:1 /NFL /NDL /NJH /NJS /NC /NS | Out-Null
-if ($LASTEXITCODE -ge 8) { throw "robocopy failed with exit code $LASTEXITCODE" }
-
-Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
-Start-Process -FilePath (Join-Path $InstallDir 'AgentHub.exe')
-`.trimStart();
-
-    fs.writeFileSync(helperPath, helperScript, 'utf8');
-
-    this.permissionService?.audit({
-      traceId: `app_upd_${Date.now()}`,
-      taskId: null,
-      actorId: 'user',
-      action: 'app.update_apply',
-      resource: `${check.tag_name} -> ${installDir}`,
-      decision: 'allow',
-      reason: `Verified update archive SHA-256 ${verifiedSha256.slice(0, 16)}... and launched Windows overwrite installer`,
-    });
-
-    const child = spawn(
-      'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', helperPath, '-ZipPath', zipPath, '-InstallDir', installDir],
-      { detached: true, stdio: 'ignore', windowsHide: true }
-    );
-    child.unref();
-
-    return {
-      ok: true,
-      target_version: check.latest_version,
-      install_dir: installDir,
-      sha256: verifiedSha256,
-      should_quit: true,
-    };
   }
 }

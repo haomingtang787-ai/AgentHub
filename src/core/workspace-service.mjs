@@ -26,21 +26,34 @@ function sanitizeFilename(raw, fallback = 'attachment.bin') {
 function resolveInsideWorkspace(workspaceDir, relPath) {
   const root = path.win32.resolve(workspaceDir);
   const full = path.win32.resolve(root, String(relPath || ''));
-  const rootNorm = root.toLowerCase();
+  const rootNorm = root.replace(/[\\]+$/, '').toLowerCase();
   const fullNorm = full.toLowerCase();
   if (fullNorm !== rootNorm && !fullNorm.startsWith(`${rootNorm}\\`)) {
     throw Object.assign(new Error('Path escapes bound workspace directory'), { status: 403, code: 'PATH_OUTSIDE_WORKSPACE' });
+  }
+  // Reject symlinks/NTFS junctions escaping workspace
+  if (fs.existsSync(full) && fs.existsSync(root)) {
+    try {
+      const realRoot = fs.realpathSync(root).replace(/[\\]+$/, '').toLowerCase();
+      const realFull = fs.realpathSync(full).toLowerCase();
+      if (realFull !== realRoot && !realFull.startsWith(`${realRoot}\\`)) {
+        throw Object.assign(new Error('Symlink escapes bound workspace directory'), { status: 403, code: 'SYMLINK_OUTSIDE_WORKSPACE' });
+      }
+    } catch (err) {
+      if (err?.status === 403) throw err;
+    }
   }
   return full;
 }
 
 async function runGit(cwd, args, timeoutMs = 4000) {
   try {
-    const { stdout } = await execFileAsync('git.exe', args, {
+    const { stdout } = await execFileAsync('git.exe', ['-c', 'core.quotepath=false', ...args], {
       cwd,
       timeout: timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
       windowsHide: true,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
     });
     return { ok: true, stdout: String(stdout || '') };
   } catch (err) {
@@ -67,17 +80,21 @@ export class WorkspaceService {
 
     const [branchRes, statusRes] = await Promise.all([
       runGit(root, ['rev-parse', '--abbrev-ref', 'HEAD']),
-      runGit(root, ['status', '--porcelain=v1', '-uall']),
+      runGit(root, ['status', '--porcelain=v1', '-uall', '-z']),
     ]);
 
     const branch = branchRes.ok ? branchRes.stdout.trim() : null;
     const files = [];
-    for (const line of statusRes.stdout.split(/\r?\n/)) {
-      if (!line || line.length < 4) continue;
-      const code = line.slice(0, 2);
-      let rel = line.slice(3).trim();
-      if (rel.includes(' -> ')) rel = rel.split(' -> ').pop().trim();
-      rel = rel.replace(/^"|"$/g, '');
+    const tokens = statusRes.stdout.split('\0');
+    for (let i = 0; i < tokens.length; i += 1) {
+      const entry = tokens[i];
+      if (!entry || entry.length < 4) continue;
+      const code = entry.slice(0, 2);
+      let rel = entry.slice(3);
+      if (code[0] === 'R' || code[0] === 'C') {
+        // Under -z, rename/copy format emits "XY new\0old\0" — consume the old path token
+        i += 1;
+      }
       if (!rel) continue;
       const absPath = path.win32.resolve(root, rel.replace(/\//g, '\\'));
       files.push({
@@ -115,9 +132,19 @@ export class WorkspaceService {
       const staged = await runGit(root, ['diff', '--cached', '--', gitRel], 5000);
       diffOut = [staged.stdout.trim(), unstaged.stdout.trim()].filter(Boolean).join('\n\n');
 
-      // If file is untracked, return a clean synthetic unified-style preview
+      // If file is untracked, return a bounded synthetic unified-style preview (avoid OOM on huge/binary files)
       if (!diffOut && fs.existsSync(full) && fs.statSync(full).isFile()) {
-        const buf = fs.readFileSync(full);
+        const st = fs.statSync(full);
+        const cap = Math.min(st.size, 256 * 1024);
+        const fd = fs.openSync(full, 'r');
+        const buf = Buffer.allocUnsafe(cap);
+        let bytesRead = 0;
+        try {
+          bytesRead = fs.readSync(fd, buf, 0, cap, 0);
+        } finally {
+          fs.closeSync(fd);
+        }
+        const slice = buf.subarray(0, bytesRead);
         const isBinary = buf.subarray(0, 1024).includes(0);
         if (isBinary) {
           diffOut = `--- /dev/null\n+++ b/${gitRel}\n@@ Binary file (${buf.length} bytes) @@`;

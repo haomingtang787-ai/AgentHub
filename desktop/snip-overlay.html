@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
 <style>
   * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
   html, body {
@@ -56,20 +57,22 @@
       const ry = Math.min(sy, cy);
       const rw = Math.abs(cx - sx);
       const rh = Math.abs(cy - sy);
+      const sxRatio = w / Math.max(1, window.innerWidth);
+      const syRatio = h / Math.max(1, window.innerHeight);
       if (rw >= 4 && rh >= 4) {
         ctx.save();
         ctx.beginPath();
-        ctx.rect(rx * dpr, ry * dpr, rw * dpr, rh * dpr);
+        ctx.rect(rx * sxRatio, ry * syRatio, rw * sxRatio, rh * syRatio);
         ctx.clip();
         ctx.drawImage(img, 0, 0, w, h);
         ctx.restore();
 
         ctx.strokeStyle = '#3b82f6';
-        ctx.lineWidth = Math.max(2, Math.round(2 * dpr));
-        ctx.strokeRect(rx * dpr, ry * dpr, rw * dpr, rh * dpr);
+        ctx.lineWidth = Math.max(2, Math.round(2 * Math.max(sxRatio, syRatio)));
+        ctx.strokeRect(rx * sxRatio, ry * syRatio, rw * sxRatio, rh * syRatio);
 
         badge.style.display = 'block';
-        badge.textContent = Math.round(rw * dpr) + ' × ' + Math.round(rh * dpr) + ' px';
+        badge.textContent = Math.round(rw * sxRatio) + ' × ' + Math.round(rh * syRatio) + ' px';
         const bx = Math.min(window.innerWidth - 130, Math.max(8, rx));
         const by = ry > 32 ? (ry - 28) : (ry + rh + 8);
         badge.style.left = bx + 'px';
@@ -85,6 +88,7 @@
   window.snipApi.onInit(({ dataUrl, scaleFactor }) => {
     dpr = Number(scaleFactor) || window.devicePixelRatio || 1;
     img = new Image();
+    img.onerror = () => window.snipApi.cancel();
     img.onload = () => {
       canvas.width = img.naturalWidth;
       canvas.height = img.naturalHeight;
@@ -112,6 +116,7 @@
     draw();
   });
 
+  let lastDragMs = 0;
   window.addEventListener('mouseup', (e) => {
     if (!dragging || e.button !== 0) return;
     dragging = false;
@@ -123,6 +128,7 @@
       draw();
       return;
     }
+    lastDragMs = Date.now();
     window.snipApi.complete({
       x: rx / window.innerWidth,
       y: ry / window.innerHeight,
@@ -132,6 +138,7 @@
   });
 
   window.addEventListener('dblclick', () => {
+    if (Date.now() - lastDragMs < 400) return;
     window.snipApi.complete({ x: 0, y: 0, w: 1, h: 1 });
   });
 

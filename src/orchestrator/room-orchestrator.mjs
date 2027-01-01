@@ -1558,7 +1558,7 @@ export class RoomOrchestrator {
             timestamp: new Date(),
           })
         : (result.partialUsage || null);
-      if (partialOnErr.length > 0 && result.errorCode === 'TIMEOUT') {
+      if (partialOnErr.length > 0 && result.errorCode !== 'CANCELED') {
         this.roomService.appendRoomMessage({
           roomId: room.room_id,
           roundId: roundState.roundId,
@@ -1569,7 +1569,7 @@ export class RoomOrchestrator {
           targetAgentId: callerId === 'user' ? null : callerId,
           replyToMsgId,
           kind: isSynthesis ? 'synthesis' : 'chat',
-          content: `${partialOnErr}\n\n*(本轮因超时中断，已保留已完成输出)*`,
+          content: `${partialOnErr}\n\n*(本轮因 ${result.errorCode === 'TIMEOUT' ? '超时' : '异常'} 中断，已保留已完成输出)*`,
           traceMeta: {
             steps: liveTurn.all_steps,
             activities: liveTurn.activities.slice(0, 40),
@@ -1609,13 +1609,17 @@ export class RoomOrchestrator {
         session: { roomId: liveRoom.room_id, roundId: roundState.roundId, traceId: roundState.traceId, taskId, agentId },
         roles: setRoles.roles,
         summary: setRoles.summary || '',
-      }).catch(() => {});
+      }).catch((err) => {
+        this.logger?.warn('room_orchestrator.set_roles_failed', { roomId: liveRoom.room_id, error: err?.message });
+      });
     }
     if (updateCharter) {
       await this.handleAgentUpdateProjectCharter({
         session: { roomId: liveRoom.room_id, roundId: roundState.roundId, traceId: roundState.traceId, taskId, agentId },
         patch: updateCharter,
-      }).catch(() => {});
+      }).catch((err) => {
+        this.logger?.warn('room_orchestrator.update_charter_failed', { roomId: liveRoom.room_id, error: err?.message });
+      });
     }
     if (milestonesOp?.items?.length) {
       await this.handleAgentManageMilestones({
@@ -1624,7 +1628,9 @@ export class RoomOrchestrator {
         items: milestonesOp.items,
         replace: Boolean(milestonesOp.replace),
         summary: milestonesOp.summary || '',
-      }).catch(() => {});
+      }).catch((err) => {
+        this.logger?.warn('room_orchestrator.milestones_failed', { roomId: liveRoom.room_id, error: err?.message });
+      });
     }
 
     // Extract real fenced ```diff / ```patch blocks into Artifact Vault (no longer attaching fake *-reply-*.md noise)

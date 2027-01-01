@@ -205,7 +205,8 @@ export class Orchestrator {
       this.registryService.updateHealth(a.agent_id, res);
       return { agent_id: a.agent_id, ...res };
     });
-    return (await Promise.all(tasks)).filter(Boolean);
+    const settled = await Promise.allSettled(tasks);
+    return settled.filter((r) => r.status === 'fulfilled' && r.value).map((r) => r.value);
   }
 
   /**

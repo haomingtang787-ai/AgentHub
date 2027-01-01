@@ -60,16 +60,24 @@ export async function resolveWindowsNodeBinary() {
 
 async function detectNpmGlobalPrefix() {
   try {
-    const { stdout } = await execFileAsync('npm.cmd', ['prefix', '-g'], {
+    const comspec = process.env.ComSpec || 'cmd.exe';
+    const { stdout } = await execFileAsync(comspec, ['/d', '/s', '/c', 'npm.cmd prefix -g'], {
       encoding: 'utf8',
-      timeout: 3000,
+      timeout: 3500,
       windowsHide: true,
     });
     const dir = String(stdout || '').trim().split(/\r?\n/)[0]?.trim();
-    return dir && fs.existsSync(dir) ? dir : null;
-  } catch {
-    return null;
-  }
+    if (dir && fs.existsSync(dir)) return dir;
+  } catch { /* fallback to .npmrc */ }
+  try {
+    const npmrc = path.win32.join(process.env.USERPROFILE || os.homedir(), '.npmrc');
+    if (fs.existsSync(npmrc)) {
+      const m = fs.readFileSync(npmrc, 'utf8').match(/^\s*prefix\s*=\s*["']?([^"'\r\n]+)["']?/im);
+      const dir = m?.[1]?.trim();
+      if (dir && fs.existsSync(dir)) return dir;
+    }
+  } catch { /* ignore */ }
+  return null;
 }
 
 function getExtraWindowsBinDirs(home, appData, localAppData, npmPrefix) {
@@ -145,13 +153,27 @@ function unwrapShimToTarget(shimPath, knownRelTargets = []) {
 async function probeCliVersion(command, args, timeoutMs = 6000, extraEnv = {}) {
   const start = Date.now();
   try {
+    const useElectronNode = /AgentHub\.exe$/i.test(String(command || '')) && !extraEnv.ELECTRON_RUN_AS_NODE;
+    const baseNoProxy = String(process.env.NO_PROXY || process.env.no_proxy || '').split(',').map((s) => s.trim()).filter(Boolean);
+    for (const r of ['127.0.0.1', 'localhost', '::1']) {
+      if (!baseNoProxy.some((p) => p.toLowerCase() === r)) baseNoProxy.push(r);
+    }
     const { stdout, stderr } = await execFileAsync(command, args, {
       encoding: 'utf8',
       timeout: timeoutMs,
       windowsHide: true,
-      env: { ...process.env, NO_PROXY: '127.0.0.1,localhost,::1', ...extraEnv },
+      env: {
+        ...process.env,
+        NO_PROXY: baseNoProxy.join(','),
+        ...(useElectronNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+        ...extraEnv,
+      },
     });
-    const out = `${stdout || ''}\n${stderr || ''}`.trim().split(/\r?\n/)[0]?.trim() || 'ready';
+    const rawOut = `${stdout || ''}\n${stderr || ''}`.trim();
+    if (!rawOut && args.includes('--version')) {
+      return { ok: false, output: 'empty version output', version: null, durationMs: Date.now() - start };
+    }
+    const out = rawOut.split(/\r?\n/)[0]?.trim() || 'ready';
     return {
       ok: true,
       output: out,
@@ -427,8 +449,8 @@ async function discoverDshBinary(home, appData, localAppData, nodeExe, configFal
         const raw = fs.readFileSync(targetPath, 'utf8');
         const m = raw.match(/"([^"]+DeepSeek Harness\.exe)"\s+--expose-internals\s+"([^"]+cli\.js)"/i);
         if (m) {
-          const ex = path.win32.resolve(dir, m[1].replace(/^%~dp0/i, ''));
-          const js = path.win32.resolve(dir, m[2].replace(/^%~dp0/i, ''));
+          const ex = path.win32.resolve(dir, m[1].replace(/^%~dp0[\\/]+/i, ''));
+          const js = path.win32.resolve(dir, m[2].replace(/^%~dp0[\\/]+/i, ''));
           if (fs.existsSync(ex)) {
             return {
               executablePath: ex,
@@ -722,7 +744,7 @@ async function discoverModelCatalog({ home, agyCommand, cacheDir = null, onAgyRe
 }
 
 function isIgnorableAuxiliaryExe(fileName) {
-  return /^(?:unins\d*|uninstall.*|elevate|update|squirrel|crashpad.*|createdump|7z[a-z]*|vc_redist.*|setup.*|installer|restarter|elevator|fsnotifier|winprocesslisthelper)\.exe$/i.test(
+  return /^(?:unins\d*|uninstall.*|elevate|update|squirrel|crashpad.*|createdump|7z[a-z]*|vc_redist.*|setup.*|installer|restarter|elevator|fsnotifier|winprocesslisthelper|msiexec)\.exe$/i.test(
     String(fileName || '').trim()
   );
 }
@@ -1151,6 +1173,88 @@ async function discoverOtherLocalAiTools(home, appData, localAppData) {
   return found.filter(Boolean);
 }
 
+export function parseSemverTuple(rawVersion) {
+  const m = String(rawVersion || '').trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/);
+  if (!m) return null;
+  return {
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    patch: Number(m[3]),
+    prerelease: m[4] || '',
+  };
+}
+
+export function isDshLegacyNoHeadlessAuthVersion(rawVersion) {
+  const v = parseSemverTuple(rawVersion);
+  if (!v) return false;
+  if (v.major !== 0) return v.major < 0;
+  if (v.minor < 4) return true;
+  if (v.minor === 4 && v.patch === 0 && Boolean(v.prerelease)) return true;
+  return false;
+}
+
+const DSH_HEADLESS_AUTH_CAP_RE = /\b(oauth|account[-_]?login|desktop[-_]?auth|use[-_]?session[-_]?auth|keyring|credential[-_]?store|browser[-_]?login|signed[-_]?in)\b/i;
+
+async function probeDshHeadlessAuthSupport(bin, version) {
+  if (!bin?.command || isDshLegacyNoHeadlessAuthVersion(version)) {
+    return { checked: false, supportsAccountAuth: false, helpExcerpt: '' };
+  }
+  try {
+    const useElectronNode = /AgentHub\.exe$/i.test(String(bin.command || '')) && !(bin.extraEnv || {}).ELECTRON_RUN_AS_NODE;
+    const baseNoProxy = String(process.env.NO_PROXY || process.env.no_proxy || '').split(',').map((s) => s.trim()).filter(Boolean);
+    for (const r of ['127.0.0.1', 'localhost', '::1']) {
+      if (!baseNoProxy.some((p) => p.toLowerCase() === r)) baseNoProxy.push(r);
+    }
+    const { stdout, stderr } = await execFileAsync(bin.command, [...(bin.args || []), 'headless', '--help'], {
+      encoding: 'utf8',
+      timeout: 3500,
+      windowsHide: true,
+      env: {
+        ...process.env,
+        NO_PROXY: baseNoProxy.join(','),
+        ...(useElectronNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+        ...(bin.extraEnv || {}),
+      },
+    });
+    const text = `${stdout || ''}\n${stderr || ''}`;
+    return {
+      checked: true,
+      supportsAccountAuth: DSH_HEADLESS_AUTH_CAP_RE.test(text),
+      helpExcerpt: text.slice(0, 400),
+    };
+  } catch {
+    return { checked: true, supportsAccountAuth: false, helpExcerpt: '' };
+  }
+}
+
+export function evaluateDshAvailability({ version, hasApiKey = false, headlessAuthSupported = false }) {
+  if (hasApiKey) {
+    return { available: true, status_badge: '可用', unavailable_reason: null, probe_detail: null };
+  }
+  if (headlessAuthSupported) {
+    return {
+      available: true,
+      status_badge: '可用',
+      unavailable_reason: null,
+      probe_detail: `已检测到 DSH v${version || '?'} 无头账号鉴权支持`,
+    };
+  }
+  if (version && !isDshLegacyNoHeadlessAuthVersion(version)) {
+    return {
+      available: false,
+      status_badge: '需配置 API Key',
+      unavailable_reason: `当前 DSH v${version} 暂未检测到无头账号直连支持；可配置 DEEPSEEK_API_KEY 或等待官方更新`,
+      probe_detail: `v${version} 无头模式未检测到账号直连选项，需配置 DEEPSEEK_API_KEY`,
+    };
+  }
+  return {
+    available: false,
+    status_badge: '版本不可用',
+    unavailable_reason: '当前版本暂不可用，请等待 dsh 官方更新',
+    probe_detail: `版本不可用（v${version || '?'} 暂不支持无头账号鉴权，请等待 dsh 官方更新）`,
+  };
+}
+
 function hasDshHeadlessApiKey(home) {
   if (String(process.env.DEEPSEEK_API_KEY || '').trim()) return true;
   const dshHome = process.env.DSH_HOME && fs.existsSync(process.env.DSH_HOME)
@@ -1272,12 +1376,18 @@ export class LocalDiscoveryService {
       }
       const probe = await probeCliVersion(bin.command, bin.probeArgs, 6000, bin.extraEnv || {});
       if (agentId === 'dsh' && probe.ok && !hasDshHeadlessApiKey(home)) {
+        const cap = await probeDshHeadlessAuthSupport(bin, probe.version);
+        const evalRes = evaluateDshAvailability({
+          version: probe.version,
+          hasApiKey: false,
+          headlessAuthSupported: cap.supportsAccountAuth,
+        });
         return {
           agent_id: agentId,
           installed: true,
-          available: false,
-          status_badge: '版本不可用',
-          unavailable_reason: '当前版本暂不可用，请等待 dsh 官方更新',
+          available: evalRes.available,
+          status_badge: evalRes.status_badge,
+          unavailable_reason: evalRes.unavailable_reason,
           detected_version: probe.version,
           resolved_command: bin.command,
           resolved_executable: bin.executablePath,
@@ -1286,7 +1396,7 @@ export class LocalDiscoveryService {
           probe_args: bin.probeArgs,
           resolved_from: bin.source,
           probe_ms: probe.durationMs,
-          probe_detail: `版本不可用（v${probe.version || '?'} 暂不支持无头账号鉴权，请等待 dsh 官方更新）`,
+          probe_detail: evalRes.probe_detail,
         };
       }
       return {

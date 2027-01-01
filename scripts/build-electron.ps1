@@ -21,7 +21,9 @@ if (Test-Path -LiteralPath $distDir) {
 }
 
 # 3. Package via @electron/packager using local Electron cache (asar=false so external CLIs can invoke mcp-stdio-server.mjs)
-$env:ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/'
+if (-not $env:ELECTRON_MIRROR) {
+  $env:ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/'
+}
 & node.exe '.\scripts\package-electron.mjs'
 if ($LASTEXITCODE -ne 0) { throw "Electron packaging failed with exit code $LASTEXITCODE" }
 

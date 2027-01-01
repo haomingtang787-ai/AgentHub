@@ -22,6 +22,12 @@ contextBridge.exposeInMainWorld('agentHubDesktop', {
   getSystemTheme: () => ipcRenderer.invoke('desktop:get-system-theme'),
   getAppInfo: () => ipcRenderer.invoke('desktop:get-app-info'),
   setLaunchAtLogin: (enabled) => ipcRenderer.invoke('desktop:set-launch-at-login', enabled),
+  setCloseToTray: (enabled) => ipcRenderer.invoke('desktop:set-close-to-tray', enabled),
+  onTrayAction: (cb) => {
+    const fn = (_e, data) => cb(data);
+    ipcRenderer.on('desktop:tray-action', fn);
+    return () => ipcRenderer.removeListener('desktop:tray-action', fn);
+  },
   quitForUpdate: () => ipcRenderer.invoke('desktop:quit-for-update'),
   notify: (opts) => ipcRenderer.invoke('desktop:notify', opts),
   browser: {

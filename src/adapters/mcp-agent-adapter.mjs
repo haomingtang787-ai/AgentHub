@@ -50,7 +50,12 @@ export class McpAgentAdapter {
     let seq = 1;
     let stderrText = '';
 
-    child.stderr.on('data', (c) => { stderrText += c.toString('utf8'); });
+    child.stdin.on('error', () => {});
+    child.stdout.on('error', () => {});
+    child.stderr.on('error', () => {});
+    child.stderr.on('data', (c) => {
+      if (stderrText.length < 64 * 1024) stderrText += c.toString('utf8');
+    });
 
     const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
     rl.on('line', (line) => {
@@ -91,7 +96,14 @@ export class McpAgentAdapter {
           reject(Object.assign(new Error(`MCP RPC "${method}" timed out after ${timeoutMs}ms`), { code: 'ETIMEDOUT' }));
         }, timeoutMs);
         pending.set(id, { resolve, reject, timer });
-        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`, 'utf8');
+        try {
+          if (child.stdin.destroyed) throw new Error('MCP stdin closed');
+          child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`, 'utf8');
+        } catch (err) {
+          clearTimeout(timer);
+          pending.delete(id);
+          reject(err);
+        }
       });
     };
 

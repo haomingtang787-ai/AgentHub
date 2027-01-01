@@ -126,10 +126,11 @@ const DEFAULT_CN_HOLIDAYS = new Set([
   '2026-06-19', '2026-06-20', '2026-06-21',
   '2026-09-25', '2026-09-26', '2026-09-27',
   '2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05', '2026-10-06', '2026-10-07',
-  // 2027
+  // 2027 (State Council official weekday holidays included so DeepSeek bills 0.5x off-peak accurately)
   '2027-01-01', '2027-01-02', '2027-01-03',
-  '2027-02-05', '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09', '2027-02-10', '2027-02-11',
-  '2027-04-05', '2027-05-01', '2027-05-02', '2027-05-03',
+  '2027-02-05', '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09', '2027-02-10', '2027-02-11', '2027-02-12', '2027-02-13',
+  '2027-04-03', '2027-04-04', '2027-04-05',
+  '2027-05-01', '2027-05-02', '2027-05-03', '2027-05-04', '2027-05-05',
   '2027-06-09', '2027-09-15',
   '2027-10-01', '2027-10-02', '2027-10-03', '2027-10-04', '2027-10-05', '2027-10-06', '2027-10-07',
 ]);
@@ -140,7 +141,9 @@ const DEFAULT_CN_HOLIDAYS = new Set([
  * - Off-Peak (0.5x, 50% off): All other weekday hours + all day Sat/Sun + Chinese public holidays
  */
 export function resolveDeepSeekPricingTier(dateInput = new Date(), extraHolidays = []) {
-  const ts = dateInput instanceof Date ? dateInput.getTime() : Date.parse(dateInput || '') || Date.now();
+  const ts = typeof dateInput === 'number'
+    ? (Number.isFinite(dateInput) ? dateInput : Date.now())
+    : (dateInput instanceof Date ? dateInput.getTime() : Date.parse(dateInput || '') || Date.now());
   const bj = new Date(ts + 8 * 3600 * 1000);
   const y = bj.getUTCFullYear();
   const m = String(bj.getUTCMonth() + 1).padStart(2, '0');
@@ -168,12 +171,12 @@ export function resolveDeepSeekPricingTier(dateInput = new Date(), extraHolidays
   };
 }
 
-function isDeepSeekTarget({ providerHost, providerName, modelId }) {
-  return Boolean(
-    /deepseek\.com/i.test(String(providerHost || '')) ||
-    /^deepseek$/i.test(String(providerName || '').trim()) ||
-    /^deepseek-/i.test(String(modelId || '').trim())
-  );
+function isDeepSeekTarget({ providerHost, providerName }) {
+  const h = String(providerHost || '').trim().toLowerCase();
+  if (h) {
+    return /(?:^|\.)deepseek\.com$/i.test(h);
+  }
+  return /^deepseek$/i.test(String(providerName || '').trim());
 }
 
 function parseHost(rawUrl) {
@@ -215,6 +218,33 @@ function classifyProviderByUrl(rawUrl, fallbackOfficial) {
   return { ...fallbackOfficial, base_url: rawUrl.trim(), host: null };
 }
 
+export function stripTomlComment(rawLine) {
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < rawLine.length; i += 1) {
+    const ch = rawLine[i];
+    if (inDouble) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inDouble = false;
+      }
+    } else if (inSingle) {
+      if (ch === "'") inSingle = false;
+    } else if (ch === '"') {
+      inDouble = true;
+    } else if (ch === "'") {
+      inSingle = true;
+    } else if (ch === '#') {
+      return rawLine.slice(0, i);
+    }
+  }
+  return rawLine;
+}
+
 function parseCodexTomlProviders(tomlText) {
   const result = {
     profile: '',
@@ -226,7 +256,7 @@ function parseCodexTomlProviders(tomlText) {
   };
   let curSection = null;
   for (const rawLine of String(tomlText || '').split(/\r?\n/)) {
-    const line = rawLine.replace(/#.*$/, '').trim();
+    const line = stripTomlComment(rawLine).trim();
     if (!line) continue;
     const secMatch = line.match(/^\[([^\]]+)\]$/);
     if (secMatch) {
@@ -391,10 +421,13 @@ function inspectCopilotLocalConfig(home) {
       let db = null;
       try {
         db = new DatabaseSync(dbPath, { readOnly: true });
-        const row = db.prepare('SELECT model FROM assistant_usage_events WHERE model IS NOT NULL AND model != "" ORDER BY id DESC LIMIT 1').get();
-        if (row?.model) {
-          out.model = String(row.model).trim();
-          out.source = 'copilot-session-db';
+        const hasTbl = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='assistant_usage_events'").get();
+        if (hasTbl) {
+          const row = db.prepare("SELECT model FROM assistant_usage_events WHERE model IS NOT NULL AND model != '' ORDER BY id DESC LIMIT 1").get();
+          if (row?.model) {
+            out.model = String(row.model).trim();
+            out.source = 'copilot-session-db';
+          }
         }
       } catch { /* ignore */ } finally {
         try { db?.close(); } catch { /* ignore */ }

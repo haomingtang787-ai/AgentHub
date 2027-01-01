@@ -219,29 +219,46 @@ export class GatewayHttpServer {
       ? this.eventBus.listSince(lastEventId, { limit: 500 })
       : this.eventBus.listRecent(60);
 
+    const safeWriteSse = (chunk) => {
+      if (res.writableEnded || res.destroyed) return false;
+      try {
+        res.write(chunk);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
     for (const ev of replay) {
-      res.write(`id: ${ev.event_id}\nevent: ${ev.event_type}\ndata: ${JSON.stringify(ev)}\n\n`);
+      if (!safeWriteSse(`id: ${ev.event_id}\nevent: ${ev.event_type}\ndata: ${JSON.stringify(ev)}\n\n`)) break;
     }
 
+    let cleaned = false;
+    const clientEntry = {
+      res,
+      cleanup: () => {
+        if (cleaned) return;
+        cleaned = true;
+        clearInterval(keepalive);
+        unsubscribe();
+        this.sseClients.delete(clientEntry);
+      },
+    };
+
     const unsubscribe = this.eventBus.subscribe((ev) => {
-      if (ev.ephemeral) {
-        res.write(`event: ${ev.event_type}\ndata: ${JSON.stringify(ev)}\n\n`);
-      } else {
-        res.write(`id: ${ev.event_id}\nevent: ${ev.event_type}\ndata: ${JSON.stringify(ev)}\n\n`);
-      }
+      const line = ev.ephemeral
+        ? `event: ${ev.event_type}\ndata: ${JSON.stringify(ev)}\n\n`
+        : `id: ${ev.event_id}\nevent: ${ev.event_type}\ndata: ${JSON.stringify(ev)}\n\n`;
+      if (!safeWriteSse(line)) clientEntry.cleanup();
     });
 
     const keepalive = setInterval(() => {
-      try { res.write(': ping\n\n'); } catch { /* ignore */ }
+      if (!safeWriteSse(': ping\n\n')) clientEntry.cleanup();
     }, 15000);
 
-    const clientEntry = { res, cleanup: () => { clearInterval(keepalive); unsubscribe(); } };
     this.sseClients.add(clientEntry);
-
-    req.on('close', () => {
-      clientEntry.cleanup();
-      this.sseClients.delete(clientEntry);
-    });
+    req.on('close', () => clientEntry.cleanup());
+    res.on('error', () => clientEntry.cleanup());
   }
 
   serveStatic(req, res, pathname) {
@@ -599,6 +616,16 @@ export class GatewayHttpServer {
             throw Object.assign(new Error(`非法项目子目录名: ${rawFolder}`), { status: 400 });
           }
 
+          // Validate path policy BEFORE creating directory on disk
+          validatedWs = this.permissionService.checkPathAccess({
+            actorId: 'user',
+            rawPath: targetDir,
+            mode: 'write',
+            allowedPaths: [targetDir],
+            deniedPaths: [],
+            allowNonExistent: true,
+          });
+
           const existedBefore = fs.existsSync(targetDir);
           fs.mkdirSync(targetDir, { recursive: true });
           createdDir = !existedBefore;
@@ -606,15 +633,6 @@ export class GatewayHttpServer {
           if (body.projects_root && body.save_projects_root !== false && this.appUpdateService) {
             try { this.appUpdateService.saveSettings({ projects_root: resolvedRoot }); } catch { /* non-fatal */ }
           }
-
-          validatedWs = this.permissionService.checkPathAccess({
-            actorId: 'user',
-            rawPath: targetDir,
-            mode: 'read',
-            allowedPaths: [targetDir],
-            deniedPaths: [],
-            allowNonExistent: false,
-          });
         } else if (body.workspace_dir) {
           validatedWs = this.permissionService.checkPathAccess({
             actorId: 'user',
@@ -984,7 +1002,7 @@ export class GatewayHttpServer {
         return this.sendJson(res, 200, diag || {}, req);
       }
 
-      if (req.method === 'POST' && pathname === '/api/system/maintenance') {
+      if (req.method === 'POST' && pathname === '/api/system/maintenance' && this.maintenanceService) {
         const body = await this.readJsonBody(req);
         const report = this.maintenanceService.runMaintenance({
           vacuum: Boolean(body.vacuum),
@@ -1090,8 +1108,8 @@ export class GatewayHttpServer {
           requesterAgentId: 'user',
           dedupeWindowMs: Number(body.dedupe_window_ms || 0),
         });
-        // Trigger immediate dispatch tick
-        setImmediate(() => this.orchestrator.tick().catch(() => {}));
+        // Trigger immediate dispatch via serialized notifyWork() queue
+        setImmediate(() => this.orchestrator.notifyWork());
         return this.sendJson(res, result.deduplicated ? 200 : 201, result);
       }
 
@@ -1190,7 +1208,7 @@ export class GatewayHttpServer {
 
       return this.sendJson(res, 404, { error: 'NOT_FOUND', path: pathname });
     } catch (err) {
-      const status = err.status || (err.name === 'PermissionError' ? 403 : 400);
+      const status = err.status || (err.name === 'PermissionError' ? 403 : 500);
       return this.sendJson(res, status, {
         error: err.code || 'INTERNAL_ERROR',
         message: err.message,

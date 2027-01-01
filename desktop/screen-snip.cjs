@@ -18,16 +18,18 @@ async function captureScreenRegion(mainWindow, { hideMainWindow = false } = {}) 
   const restoreMain = () => {
     if (didHide && mainWindow && !mainWindow.isDestroyed()) {
       didHide = false;
-      if (wasVisible) mainWindow.show();
-      if (wasMaximized && !mainWindow.isMaximized()) mainWindow.maximize();
-      mainWindow.focus();
+      if (wasVisible) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        if (wasMaximized && !mainWindow.isMaximized()) mainWindow.maximize();
+        mainWindow.show();
+        mainWindow.focus();
+      }
     }
   };
 
   try {
-    const targetDisplay = mainWindow && !mainWindow.isDestroyed()
-      ? screen.getDisplayMatching(mainWindow.getBounds())
-      : screen.getPrimaryDisplay();
+    // Capture the monitor where the cursor currently sits (works naturally from tray on multi-monitor setups)
+    const targetDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()) || screen.getPrimaryDisplay();
 
     if (hideMainWindow && mainWindow && !mainWindow.isDestroyed() && wasVisible) {
       mainWindow.hide();
@@ -52,6 +54,12 @@ async function captureScreenRegion(mainWindow, { hideMainWindow = false } = {}) 
 
     const source = sources.find((s) => String(s.display_id) === String(targetDisplay.id)) || sources[0];
     const fullImg = source.thumbnail;
+    if (!fullImg || fullImg.isEmpty()) {
+      restoreMain();
+      const out = { ok: false, canceled: false, error: '当前屏幕画面为空（可能受 DRM / 系统安全桌面保护），请改用 Win+Shift+S 后粘贴' };
+      runResolve(out);
+      return out;
+    }
     const imgSize = fullImg.getSize();
     const dataUrl = fullImg.toDataURL();
 
@@ -81,9 +89,11 @@ async function captureScreenRegion(mainWindow, { hideMainWindow = false } = {}) 
 
     const result = await new Promise((resolve) => {
       let settled = false;
+      let loadTimer = null;
       const finish = (payload) => {
         if (settled) return;
         settled = true;
+        if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
         ipcMain.removeListener('snip:complete', onComplete);
         ipcMain.removeListener('snip:cancel', onCancel);
         if (!snipWin.isDestroyed()) {
@@ -122,8 +132,14 @@ async function captureScreenRegion(mainWindow, { hideMainWindow = false } = {}) 
       ipcMain.on('snip:complete', onComplete);
       ipcMain.on('snip:cancel', onCancel);
       snipWin.on('closed', () => finish({ ok: true, canceled: true }));
+      snipWin.webContents.once('did-fail-load', (_e, code, desc) => finish({ ok: false, canceled: false, error: `截屏遮罩加载失败 (${code}): ${desc}` }));
+      snipWin.webContents.once('render-process-gone', () => finish({ ok: false, canceled: false, error: '截屏遮罩渲染进程异常退出' }));
+
+      loadTimer = setTimeout(() => finish({ ok: false, canceled: false, error: '截屏遮罩启动超时，已取消' }), 5000);
 
       snipWin.webContents.once('did-finish-load', () => {
+        if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
+        try { snipWin.setBounds(targetDisplay.bounds); } catch { /* ignore */ }
         snipWin.webContents.send('snip:init', { dataUrl, scaleFactor: sf });
         snipWin.show();
         snipWin.focus();

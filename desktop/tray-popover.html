@@ -1,0 +1,576 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
+<title>AgentHub Tray</title>
+<style>
+  :root, html[data-theme="light"] {
+    --bg: #f7f7f5;
+    --card: #ffffff;
+    --subtle: #efefe9;
+    --hover: rgba(24, 24, 27, 0.055);
+    --line: rgba(24, 24, 27, 0.085);
+    --line-hi: rgba(24, 24, 27, 0.14);
+    --ink: #18181b;
+    --ink-2: #3f3f46;
+    --muted: #71717a;
+    --ok: #15803d;
+    --ok-bg: rgba(21, 128, 61, 0.1);
+    --ok-bar: #16a34a;
+    --warn: #a16207;
+    --warn-bg: rgba(217, 119, 6, 0.12);
+    --warn-bar: #d97706;
+    --err: #dc2626;
+    --err-bg: rgba(220, 38, 38, 0.1);
+    --err-bar: #dc2626;
+    --claude: #c96442;
+    --agy: #5b5bd6;
+    --copilot: #24292f;
+    --ds: #2563eb;
+    --switch-off: #d4d4d8;
+    --switch-on: #18181b;
+    --switch-knob: #ffffff;
+    --shadow: 0 12px 32px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06);
+  }
+  html[data-theme="dark"] {
+    --bg: #111318;
+    --card: #181b22;
+    --subtle: #20242e;
+    --hover: rgba(255, 255, 255, 0.065);
+    --line: rgba(255, 255, 255, 0.085);
+    --line-hi: rgba(255, 255, 255, 0.15);
+    --ink: #f4f4f5;
+    --ink-2: #c6cad4;
+    --muted: #848996;
+    --ok: #4ade80;
+    --ok-bg: rgba(74, 222, 128, 0.13);
+    --ok-bar: #22c55e;
+    --warn: #fbbf24;
+    --warn-bg: rgba(251, 191, 36, 0.14);
+    --warn-bar: #f59e0b;
+    --err: #f87171;
+    --err-bg: rgba(248, 113, 113, 0.14);
+    --err-bar: #ef4444;
+    --claude: #e28765;
+    --agy: #8b8cf8;
+    --copilot: #e4e4e7;
+    --ds: #60a5fa;
+    --switch-off: #343844;
+    --switch-on: #f4f4f5;
+    --switch-knob: #111318;
+    --shadow: 0 14px 36px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
+  }
+
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; overflow: hidden;
+    background: transparent;
+    font-family: "Segoe UI Variable Text", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+  }
+  .outer-pad { padding: 8px; height: 100%; }
+  .panel {
+    background: var(--bg);
+    border: 1px solid var(--line-hi);
+    border-radius: 13px;
+    box-shadow: var(--shadow);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - 16px);
+  }
+
+  /* Header */
+  .hd {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 10px 11px 9px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--card);
+  }
+  .hd-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .logo-box {
+    width: 24px; height: 24px; border-radius: 7px; flex-shrink: 0;
+    background: var(--subtle); border: 1px solid var(--line);
+    display: grid; place-items: center; color: var(--ink);
+  }
+  .hd-meta { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+  .hd-title-row { display: flex; align-items: center; gap: 5px; }
+  .hd-title { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; }
+  .ver-pill {
+    font-family: "Cascadia Code", Consolas, monospace;
+    font-size: 9.5px; color: var(--muted);
+    background: var(--subtle); border: 1px solid var(--line);
+    padding: 0 4px; border-radius: 4px; line-height: 15px;
+  }
+  .hd-status {
+    display: flex; align-items: center; gap: 5px;
+    font-size: 10.5px; color: var(--muted);
+  }
+  .status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok-bar); flex-shrink: 0; }
+  .status-dot.busy { background: var(--ds); animation: pulse 1.3s ease-in-out infinite; }
+  .status-dot.off { background: var(--warn-bar); }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+  .hd-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+  .ico-btn {
+    width: 26px; height: 26px; border-radius: 7px;
+    border: none; background: transparent; color: var(--muted);
+    display: grid; place-items: center; cursor: pointer;
+    transition: background 0.12s, color 0.12s;
+  }
+  .ico-btn:hover { background: var(--hover); color: var(--ink); }
+  .ico-btn.spinning svg { animation: spin 0.75s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .body {
+    padding: 10px 10px 9px; display: flex; flex-direction: column; gap: 9px;
+    flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  }
+  .body::-webkit-scrollbar { width: 4px; }
+  .body::-webkit-scrollbar-thumb { background: var(--line-hi); border-radius: 99px; }
+
+  /* 2x2 Quick Actions */
+  .quick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .q-btn {
+    display: flex; align-items: center; gap: 7px;
+    height: 33px; padding: 0 10px; border-radius: 8px;
+    background: var(--card); border: 1px solid var(--line);
+    color: var(--ink); font-size: 12px; font-weight: 500;
+    cursor: pointer; transition: background 0.11s, border-color 0.11s, transform 0.08s;
+    text-align: left;
+  }
+  .q-btn:hover { background: var(--hover); border-color: var(--line-hi); }
+  .q-btn:active { transform: scale(0.985); }
+  .q-btn.primary {
+    background: var(--ink); color: var(--card); border-color: var(--ink);
+  }
+  .q-btn.primary:hover { opacity: 0.9; background: var(--ink); }
+  .q-btn svg { width: 13.5px; height: 13.5px; flex-shrink: 0; opacity: 0.85; }
+  .q-btn.primary svg { opacity: 1; }
+  .q-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* Section Header */
+  .sec-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 2px; font-size: 10.5px; font-weight: 600; color: var(--muted);
+    letter-spacing: 0.01em;
+  }
+  .tier-pill {
+    font-size: 9.5px; font-weight: 600; padding: 1px 6px; border-radius: 99px;
+    background: var(--ok-bg); color: var(--ok);
+  }
+  .tier-pill.peak { background: var(--warn-bg); color: var(--warn); }
+
+  /* Quota Cards */
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 8px 10px; display: flex; flex-direction: column; gap: 7px;
+  }
+  .card.clickable { cursor: pointer; transition: border-color 0.12s; }
+  .card.clickable:hover { border-color: var(--line-hi); }
+  .quota-row { display: flex; flex-direction: column; gap: 4px; }
+  .quota-row + .quota-row { padding-top: 6px; border-top: 1px solid var(--line); }
+  .quota-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .quota-id { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .brand-dot {
+    width: 18px; height: 18px; border-radius: 5px; flex-shrink: 0;
+    display: grid; place-items: center; background: var(--subtle);
+    border: 1px solid var(--line);
+  }
+  .brand-dot svg { width: 11.5px; height: 11.5px; }
+  .brand-dot.ds { color: var(--ds); }
+  .brand-dot.agy { color: var(--agy); }
+  .brand-dot.copilot { color: var(--copilot); }
+  .brand-dot.claude { color: var(--claude); }
+  .quota-name { font-size: 12px; font-weight: 600; color: var(--ink); white-space: nowrap; }
+  .quota-sub {
+    font-size: 10px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .quota-val {
+    font-family: "Cascadia Code", Consolas, monospace; font-variant-numeric: tabular-nums;
+    font-size: 12.5px; font-weight: 700; color: var(--ink); flex-shrink: 0;
+  }
+  .quota-val.ok { color: var(--ok); }
+  .quota-val.warn { color: var(--warn); }
+  .quota-val.err { color: var(--err); }
+
+  .bars-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .bar-item { display: flex; flex-direction: column; gap: 3px; }
+  .bar-item.single { grid-column: 1 / -1; }
+  .bar-meta {
+    display: flex; align-items: center; justify-content: space-between; gap: 4px;
+    font-size: 10px; color: var(--muted);
+  }
+  .bar-meta b {
+    font-family: "Cascadia Code", Consolas, monospace; font-variant-numeric: tabular-nums;
+    font-weight: 600; color: var(--ink-2);
+  }
+  .bar-track {
+    height: 4.5px; width: 100%; border-radius: 99px; background: var(--subtle); overflow: hidden;
+  }
+  .bar-fill { height: 100%; border-radius: 99px; transition: width 0.25s ease; }
+  .bar-fill.ok { background: var(--ok-bar); }
+  .bar-fill.warn { background: var(--warn-bar); }
+  .bar-fill.err { background: var(--err-bar); }
+  .empty-note { font-size: 11px; color: var(--muted); text-align: center; padding: 4px 0; }
+
+  /* 3-Column Spend Strip */
+  .spend-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px;
+    background: var(--line); border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+    cursor: pointer;
+  }
+  .spend-cell {
+    background: var(--card); padding: 7px 8px;
+    display: flex; flex-direction: column; gap: 1px;
+    transition: background 0.11s;
+  }
+  .spend-grid:hover .spend-cell { background: var(--card); }
+  .spend-cell:hover { background: var(--hover) !important; }
+  .spend-lbl { font-size: 10px; color: var(--muted); }
+  .spend-num {
+    font-family: "Cascadia Code", Consolas, monospace; font-variant-numeric: tabular-nums;
+    font-size: 12.5px; font-weight: 700; color: var(--ink); letter-spacing: -0.02em;
+  }
+  .spend-cnt { font-size: 9.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Quick Navigation Pills */
+  .nav-pills { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+  .nav-pill {
+    height: 26px; border-radius: 7px; border: 1px solid var(--line);
+    background: var(--card); color: var(--ink-2);
+    font-size: 11px; font-weight: 500; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; gap: 4px;
+    transition: background 0.11s, color 0.11s, border-color 0.11s;
+  }
+  .nav-pill:hover { background: var(--hover); color: var(--ink); border-color: var(--line-hi); }
+
+  /* Compact Preferences */
+  .prefs-card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 2px 10px; display: flex; flex-direction: column;
+  }
+  .pref-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    height: 30px; font-size: 11.5px; color: var(--ink-2);
+  }
+  .pref-row + .pref-row { border-top: 1px solid var(--line); }
+  .pref-row.disabled { opacity: 0.5; }
+  .switch {
+    appearance: none; -webkit-appearance: none; margin: 0;
+    width: 28px; height: 16px; border-radius: 99px; flex-shrink: 0;
+    background: var(--switch-off); border: none; position: relative; cursor: pointer;
+    transition: background 0.16s ease;
+  }
+  .switch:disabled { cursor: not-allowed; }
+  .switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px;
+    width: 12px; height: 12px; border-radius: 50%; background: var(--switch-knob);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22); transition: transform 0.16s ease;
+  }
+  .switch:checked { background: var(--switch-on); }
+  .switch:checked::after { transform: translateX(12px); }
+
+  /* Footer */
+  .ft {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 7px 10px; border-top: 1px solid var(--line);
+    background: var(--card);
+  }
+  .ft-btn {
+    border: none; background: transparent; color: var(--muted);
+    font-size: 11px; font-weight: 500; padding: 4px 7px; border-radius: 6px;
+    display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+    transition: background 0.11s, color 0.11s;
+  }
+  .ft-btn:hover { background: var(--hover); color: var(--ink); }
+  .ft-btn.danger:hover { background: var(--err-bg); color: var(--err); }
+</style>
+</head>
+<body>
+<div class="outer-pad">
+  <div class="panel" id="panel">
+    <div class="hd">
+      <div class="hd-left">
+        <div class="logo-box">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z"/>
+            <path d="M12 12L20 7.5M12 12V21M12 12L4 7.5"/>
+          </svg>
+        </div>
+        <div class="hd-meta">
+          <div class="hd-title-row">
+            <span class="hd-title">AgentHub</span>
+            <span class="ver-pill" id="ver-pill">v1.6.0</span>
+          </div>
+          <div class="hd-status">
+            <span class="status-dot" id="status-dot"></span>
+            <span id="status-text">运行中</span>
+          </div>
+        </div>
+      </div>
+      <div class="hd-actions">
+        <button class="ico-btn" id="btn-theme" title="切换浅色 / 深色主题">
+          <svg id="theme-svg" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+        <button class="ico-btn" id="btn-refresh" title="刷新剩余额度与开销">
+          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        </button>
+        <button class="ico-btn" id="btn-settings" title="打开设置">
+          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="body">
+      <!-- Quick Actions -->
+      <div class="quick-grid">
+        <button class="q-btn primary" id="btn-toggle-win">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/></svg>
+          <span id="toggle-win-lbl">显示主窗口</span>
+        </button>
+        <button class="q-btn" id="btn-new-chat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="12" y1="8" x2="12" y2="14"/><line x1="9" y1="11" x2="15" y2="11"/></svg>
+          <span>新建对话</span>
+        </button>
+        <button class="q-btn" id="btn-browser">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <span>内置浏览器</span>
+        </button>
+        <button class="q-btn" id="btn-snip">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v4M2 6h4M18 2v4M22 6h-4M6 22v-4M2 18h4M18 22v-4M22 18h-4"/><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>
+          <span>区域截屏</span>
+        </button>
+      </div>
+
+      <!-- Remaining Quotas -->
+      <div class="sec-head">
+        <span>剩余额度</span>
+        <span id="updated-time" style="font-weight:400;"></span>
+      </div>
+      <div class="card clickable" id="quotas-card" title="点击打开完整开销与额度账本">
+        <div class="empty-note">正在读取额度…</div>
+      </div>
+
+      <!-- Recent Spend -->
+      <div class="sec-head">
+        <span>近期开销</span>
+        <span id="tier-pill" class="tier-pill" style="display:none;"></span>
+      </div>
+      <div class="spend-grid" id="spend-grid" title="点击打开开销账本查看明细">
+        <div class="spend-cell">
+          <span class="spend-lbl">今日 API</span>
+          <span class="spend-num" id="sp-today-val">--</span>
+          <span class="spend-cnt" id="sp-today-cnt">--</span>
+        </div>
+        <div class="spend-cell">
+          <span class="spend-lbl">近 7 日</span>
+          <span class="spend-num" id="sp-week-val">--</span>
+          <span class="spend-cnt" id="sp-week-cnt">--</span>
+        </div>
+        <div class="spend-cell">
+          <span class="spend-lbl">近 30 日</span>
+          <span class="spend-num" id="sp-month-val">--</span>
+          <span class="spend-cnt" id="sp-month-cnt">--</span>
+        </div>
+      </div>
+
+      <!-- Everyday View Shortcuts -->
+      <div class="nav-pills">
+        <button class="nav-pill" data-view="sessions">历史会话</button>
+        <button class="nav-pill" data-view="ecology">本机生态</button>
+        <button class="nav-pill" data-view="spend">开销账本</button>
+      </div>
+
+      <!-- Everyday Toggles -->
+      <div class="prefs-card">
+        <label class="pref-row">
+          <span>关闭窗口最小化到托盘</span>
+          <input type="checkbox" class="switch" id="chk-close-tray" />
+        </label>
+        <label class="pref-row" id="row-login">
+          <span>开机自动启动</span>
+          <input type="checkbox" class="switch" id="chk-login" />
+        </label>
+      </div>
+    </div>
+
+    <div class="ft">
+      <button class="ft-btn" id="btn-data-dir" title="在资源管理器中打开本地数据目录">
+        <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        <span>数据目录</span>
+      </button>
+      <button class="ft-btn danger" id="btn-quit">
+        <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+        <span>退出</span>
+      </button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  const ICONS = {
+    ds: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 14.5c2.2-4.8 6-7.5 10.5-7.5 2.4 0 4.5.9 6.5 2.6-1.8 4.4-5.4 7.4-10.2 7.4-2.8 0-5-.8-6.8-2.5z"/><circle cx="14.5" cy="10.8" r="1.25" fill="currentColor" stroke="none"/></svg>',
+    agy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.2L4.6 19.6h3.9l1.6-3.7h3.8l1.6 3.7h3.9L12 3.2z"/><path d="M10.7 12.6h2.6"/></svg>',
+    copilot: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7.5" width="18" height="9.5" rx="4.75"/><circle cx="9" cy="12.2" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="12.2" r="1.5" fill="currentColor" stroke="none"/></svg>',
+    claude: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 2.5v5.2M12 16.3v5.2M2.5 12h5.2M16.3 12h5.2M5.3 5.3l3.7 3.7M15 15l3.7 3.7M18.7 5.3L15 9M9 15l-3.7 3.7"/></svg>',
+    sun: '<circle cx="12" cy="12" r="4.5"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="4" y2="12"/><line x1="20" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="6.34" y2="17.66"/><line x1="17.66" y1="6.34" x2="19.07" y2="4.93"/>',
+    moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
+  };
+
+  function pctClass(pct) {
+    if (pct <= 15) return 'err';
+    if (pct <= 45) return 'warn';
+    return 'ok';
+  }
+
+  function renderQuotaCard(items) {
+    const box = $('quotas-card');
+    if (!Array.isArray(items) || items.length === 0) {
+      box.innerHTML = '<div class="empty-note">暂未获取到额度数据，可点击右上角刷新</div>';
+      return;
+    }
+    box.innerHTML = items.map((q) => {
+      const icoCls = q.icon === 'agy' ? 'agy' : (q.icon === 'copilot' ? 'copilot' : (q.icon === 'claude' ? 'claude' : 'ds'));
+      const icoSvg = ICONS[icoCls] || ICONS.ds;
+      if (q.type === 'balance') {
+        const valCls = q.balance <= 0 ? 'err' : (q.balance < 10 ? 'warn' : 'ok');
+        return `
+          <div class="quota-row">
+            <div class="quota-top">
+              <div class="quota-id">
+                <div class="brand-dot ${icoCls}">${icoSvg}</div>
+                <span class="quota-name">${esc(q.name)}</span>
+                ${q.sub ? `<span class="quota-sub">${esc(q.sub)}</span>` : ''}
+              </div>
+              <span class="quota-val ${valCls}">${esc(q.display)}</span>
+            </div>
+          </div>
+        `;
+      }
+      const bars = (q.bars || []).map((b) => {
+        const pct = Math.max(0, Math.min(100, Number(b.pct) || 0));
+        const cls = pctClass(pct);
+        return `
+          <div class="bar-item ${q.bars.length === 1 ? 'single' : ''}">
+            <div class="bar-meta">
+              <span>${esc(b.label)}</span>
+              <b>${esc(b.text || `${Math.round(pct)}%`)}</b>
+            </div>
+            <div class="bar-track"><div class="bar-fill ${cls}" style="width:${pct}%"></div></div>
+          </div>
+        `;
+      }).join('');
+      return `
+        <div class="quota-row">
+          <div class="quota-top">
+            <div class="quota-id">
+              <div class="brand-dot ${icoCls}">${icoSvg}</div>
+              <span class="quota-name">${esc(q.name)}</span>
+              ${q.sub ? `<span class="quota-sub">${esc(q.sub)}</span>` : ''}
+            </div>
+            ${q.rightTag ? `<span class="quota-sub" style="flex-shrink:0;">${esc(q.rightTag)}</span>` : ''}
+          </div>
+          ${bars ? `<div class="bars-grid">${bars}</div>` : ''}
+        </div>
+      `;
+    }).join('');
+  }
+
+  function scheduleResize() {
+    requestAnimationFrame(() => {
+      const h = Math.ceil(document.querySelector('.outer-pad').getBoundingClientRect().height);
+      if (h > 100) window.trayPop.resize(h);
+    });
+  }
+
+  function applyState(st) {
+    if (!st) return;
+    const isDark = st.theme === 'dark';
+    document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+    $('theme-svg').innerHTML = isDark ? ICONS.sun : ICONS.moon;
+
+    $('ver-pill').textContent = `v${st.version || '1.6.0'}`;
+    const dot = $('status-dot');
+    const txt = $('status-text');
+    if (st.tasksWorking > 0) {
+      dot.className = 'status-dot busy';
+      txt.textContent = `${st.tasksWorking} 个任务进行中`;
+    } else if (!st.ready) {
+      dot.className = 'status-dot off';
+      txt.textContent = '启动中…';
+    } else {
+      dot.className = 'status-dot';
+      txt.textContent = '后台运行中';
+    }
+
+    $('btn-refresh').classList.toggle('spinning', Boolean(st.refreshing));
+    $('toggle-win-lbl').textContent = st.windowVisible ? '隐藏主窗口' : '显示主窗口';
+    $('updated-time').textContent = st.updatedTime || '';
+
+    renderQuotaCard(st.quotaItems || []);
+
+    const tierEl = $('tier-pill');
+    if (st.tierLabel) {
+      tierEl.style.display = 'inline-block';
+      tierEl.textContent = st.tierLabel;
+      tierEl.className = `tier-pill ${st.isPeak ? 'peak' : ''}`;
+    } else {
+      tierEl.style.display = 'none';
+    }
+
+    const sp = st.spend || {};
+    $('sp-today-val').textContent = sp.todayVal || '--';
+    $('sp-today-cnt').textContent = sp.todayCnt || '--';
+    $('sp-week-val').textContent = sp.weekVal || '--';
+    $('sp-week-cnt').textContent = sp.weekCnt || '--';
+    $('sp-month-val').textContent = sp.monthVal || '--';
+    $('sp-month-cnt').textContent = sp.monthCnt || '--';
+
+    $('chk-close-tray').checked = st.closeToTray !== false;
+    $('chk-login').checked = Boolean(st.launchAtLogin);
+    $('chk-login').disabled = !st.isPackaged;
+    $('row-login').classList.toggle('disabled', !st.isPackaged);
+
+    scheduleResize();
+  }
+
+  window.trayPop.onState(applyState);
+
+  $('btn-toggle-win').addEventListener('click', () => window.trayPop.action({ type: 'toggle-window' }));
+  $('btn-new-chat').addEventListener('click', () => window.trayPop.action({ type: 'new-chat' }));
+  $('btn-browser').addEventListener('click', () => window.trayPop.action({ type: 'open-browser' }));
+  $('btn-snip').addEventListener('click', () => window.trayPop.action({ type: 'capture-screen' }));
+  $('btn-theme').addEventListener('click', () => window.trayPop.action({ type: 'toggle-theme' }));
+  $('btn-refresh').addEventListener('click', () => window.trayPop.action({ type: 'refresh' }));
+  $('btn-settings').addEventListener('click', () => window.trayPop.action({ type: 'switch-view', view: 'settings' }));
+  $('quotas-card').addEventListener('click', () => window.trayPop.action({ type: 'switch-view', view: 'spend' }));
+  $('spend-grid').addEventListener('click', () => window.trayPop.action({ type: 'switch-view', view: 'spend' }));
+  document.querySelectorAll('.nav-pill[data-view]').forEach((b) => {
+    b.addEventListener('click', () => window.trayPop.action({ type: 'switch-view', view: b.dataset.view }));
+  });
+  $('chk-close-tray').addEventListener('change', (e) => {
+    window.trayPop.action({ type: 'set-close-to-tray', value: e.target.checked });
+  });
+  $('chk-login').addEventListener('change', (e) => {
+    window.trayPop.action({ type: 'set-login', value: e.target.checked });
+  });
+  $('btn-data-dir').addEventListener('click', () => window.trayPop.action({ type: 'open-data-dir' }));
+  $('btn-quit').addEventListener('click', () => window.trayPop.action({ type: 'quit' }));
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') window.trayPop.action({ type: 'hide-popover' });
+  });
+
+  window.trayPop.ready();
+})();
+</script>
+</body>
+</html>

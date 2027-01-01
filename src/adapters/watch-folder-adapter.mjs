@@ -144,17 +144,19 @@ export class WatchFolderAdapter {
         const parsed = safeJsonParse(raw, null);
         if (!parsed) return; // Partial write before atomic rename
 
-        // Optional HMAC check on returned result
+        // Verify HMAC signature strictly when hmac-local auth is configured (constant-time compare)
         const body = parsed.payload && parsed.hmac_sha256 ? parsed.payload : parsed;
         if (agentCard.auth?.type === 'hmac-local' && agentCard.auth.credential_ref && process.env[agentCard.auth.credential_ref]) {
           const expectedSig = this.computeHmac(agentCard, JSON.stringify(body, null, 2));
-          if (parsed.hmac_sha256 && expectedSig && parsed.hmac_sha256 !== expectedSig) {
+          const gotBuf = Buffer.from(String(parsed.hmac_sha256 || ''), 'utf8');
+          const expBuf = Buffer.from(String(expectedSig || ''), 'utf8');
+          if (!parsed.hmac_sha256 || !expectedSig || gotBuf.length !== expBuf.length || !crypto.timingSafeEqual(gotBuf, expBuf)) {
             return finish({
               outcome: 'failed',
               errorCode: 'HMAC_VERIFICATION_FAILED',
               category: 'policy',
               retryable: false,
-              message: `Outbox result HMAC signature mismatch for ${task.task_id}`,
+              message: `Outbox result HMAC signature missing or mismatch for ${task.task_id}`,
               exitCode: 1,
               durationMs: Date.now() - startTs,
             });
@@ -175,10 +177,12 @@ export class WatchFolderAdapter {
 
         // Collect declared output files safely from outbox directory
         const artifacts = [];
-        for (const relName of body.output_files || []) {
-          const safeBase = path.win32.basename(String(relName));
-          const absOut = path.win32.join(dirs.outbox, safeBase);
-          if (fs.existsSync(absOut) && fs.statSync(absOut).isFile()) {
+        const outList = Array.isArray(body.output_files) ? body.output_files : [];
+        for (const relName of outList) {
+          try {
+            const safeBase = path.win32.basename(String(relName));
+            const absOut = path.win32.join(dirs.outbox, safeBase);
+            if (!fs.existsSync(absOut) || !fs.statSync(absOut).isFile()) continue;
             const buf = fs.readFileSync(absOut);
             artifacts.push({
               name: safeBase,
@@ -188,7 +192,7 @@ export class WatchFolderAdapter {
               content: buf.toString('utf8'),
               summary: `Dropped by watch-folder agent (${buf.length}B, sha=${sha256Buffer(buf).slice(0, 10)})`,
             });
-          }
+          } catch { /* skip locked or disappeared file */ }
         }
 
         finish({
@@ -209,6 +213,7 @@ export class WatchFolderAdapter {
 
       try {
         watcher = fs.watch(dirs.outbox, () => tryReadResult());
+        watcher.on('error', () => { /* keep pollTimer fallback alive */ });
       } catch {
         // Fallback purely to polling timer
       }

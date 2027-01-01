@@ -569,6 +569,9 @@ export class McpToolHub {
       if (!this.browserBridgeService) throw new Error('Built-in browser bridge is not configured');
       const targetUrl = String(args.url || '').trim();
       if (!targetUrl) throw new Error('gateway_browser_open requires non-empty url');
+      if (/^(?:file|javascript|vbscript|data|chrome|devtools|electron|view-source):/i.test(targetUrl)) {
+        throw new Error(`不允许通过 MCP 打开受限协议: ${targetUrl.split(':')[0]}`);
+      }
       this.permissionService.audit({
         traceId: session.traceId,
         taskId: session.taskId,
@@ -610,12 +613,20 @@ export class McpToolHub {
       });
     } else if (normName === 'gateway_browser_interact') {
       if (!this.browserBridgeService) throw new Error('Built-in browser bridge is not configured');
+      const actionName = String(args.action || 'interact').toLowerCase().trim();
+      if (actionName === 'eval' && session.permissionMode === 'review') {
+        throw new PermissionError('BROWSER_EVAL_DENIED_IN_REVIEW', '当前为只读审查模式，已禁止 Agent 在内置浏览器中执行任意 JS (eval)');
+      }
+      const rawRes = actionName === 'eval' ? String(args.expression || '').slice(0, 120) : String(args.selector || args.text || args.key || 'page').slice(0, 160);
+      const redactedRes = actionName === 'eval'
+        ? this.permissionService.redactText({ text: rawRes, traceId: session.traceId, taskId: session.taskId, actorId: session.agentId }).text
+        : rawRes;
       this.permissionService.audit({
         traceId: session.traceId,
         taskId: session.taskId,
         actorId: session.agentId,
-        action: `browser.${String(args.action || 'interact')}`,
-        resource: String(args.selector || args.text || args.key || args.expression || 'page').slice(0, 160),
+        action: `browser.${actionName}`,
+        resource: redactedRes,
         decision: 'allow',
         reason: 'Agent interacted with visible built-in browser',
       });

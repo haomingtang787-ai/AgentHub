@@ -164,7 +164,9 @@ export class SessionSpendService {
       isSub = Boolean(prov.is_subscription);
     }
 
-    const isDs = /deepseek/i.test(actualModel) || agentId === 'dsh' || (!model && /deepseek/i.test(prov.provider_name || ''));
+    const provHost = String(prov.host || '').toLowerCase();
+    const isDs = /(?:^|\.)deepseek\.com$/i.test(provHost)
+      || (!provHost && (agentId === 'dsh' || /deepseek/i.test(prov.provider_name || '')));
     const timeTier = (isDs && !isSub && ov.deepseek_time_pricing !== false)
       ? resolveDeepSeekPricingTier(new Date(timestampMs), ov.cn_holidays)
       : null;
@@ -418,7 +420,11 @@ export class SessionSpendService {
     if (fs.existsSync(dbPath)) {
       try {
         const st = fs.statSync(dbPath);
-        if (this.copilotDbCache && this.copilotDbCache.mtimeMs === st.mtimeMs && this.copilotDbCache.size === st.size) {
+        const walPath = `${dbPath}-wal`;
+        const walKey = fs.existsSync(walPath)
+          ? (() => { try { const ws = fs.statSync(walPath); return `${ws.mtimeMs}:${ws.size}`; } catch { return ''; } })()
+          : '';
+        if (this.copilotDbCache && this.copilotDbCache.mtimeMs === st.mtimeMs && this.copilotDbCache.size === st.size && this.copilotDbCache.walKey === walKey) {
           dbSessions = this.copilotDbCache.sessions;
         } else {
           let db = null;
@@ -486,7 +492,7 @@ export class SessionSpendService {
                 events,
               };
             });
-            this.copilotDbCache = { mtimeMs: st.mtimeMs, size: st.size, sessions: dbSessions };
+            this.copilotDbCache = { mtimeMs: st.mtimeMs, size: st.size, walKey, sessions: dbSessions };
           } finally {
             try { db?.close(); } catch { /* ignore */ }
           }

@@ -188,6 +188,7 @@ export class HttpApiAdapter {
       if (res.status === 202 && (body.status === 'submitted' || body.status === 'working' || body.poll_url)) {
         const remoteId = body.task_id || task.task_id;
         this.activeControllers.get(task.task_id).remoteTaskId = remoteId;
+        this.activeControllers.get(task.task_id).agentCard = agentCard;
         const pollUrl = new URL(body.poll_url || `/tasks/${remoteId}`, base);
         const pollInterval = Math.min(agentCard.timeouts?.heartbeat_interval_ms ?? 2000, 3000);
 
@@ -195,7 +196,7 @@ export class HttpApiAdapter {
           if (ac.signal.aborted) {
             return { outcome: 'canceled', exitCode: null, durationMs: Date.now() - startTs };
           }
-          await new Promise((r) => setTimeout(r, Math.min(pollInterval, 400)));
+          await new Promise((r) => setTimeout(r, Math.max(400, pollInterval)));
           const pollRes = await this.requestLoopback(pollUrl, {
             method: 'GET',
             headers: this.buildAuthHeaders(agentCard, null),
@@ -215,6 +216,21 @@ export class HttpApiAdapter {
             continue;
           }
           break;
+        }
+        if (body.status === 'working' || body.status === 'submitted') {
+          return {
+            outcome: 'failed',
+            errorCode: 'TIMEOUT',
+            category: 'timeout',
+            retryable: true,
+            message: `HTTP agent ${agentCard.agent_id} task ${remoteId} timed out after ${timeoutMs}ms`,
+            exitCode: null,
+            durationMs: Date.now() - startTs,
+            attemptStatus: 'timed_out',
+          };
+        }
+        if (body.status === 'canceled') {
+          return { outcome: 'canceled', exitCode: null, durationMs: Date.now() - startTs };
         }
       }
 
@@ -282,7 +298,9 @@ export class HttpApiAdapter {
     entry.abortController.abort();
     try {
       const cancelUrl = new URL(`/tasks/${entry.remoteTaskId}/cancel`, entry.base);
-      await this.requestLoopback(cancelUrl, { method: 'POST', body: { reason }, timeoutMs: 2500 });
+      const cancelBody = { reason };
+      const headers = entry.agentCard ? this.buildAuthHeaders(entry.agentCard, cancelBody) : {};
+      await this.requestLoopback(cancelUrl, { method: 'POST', headers, body: cancelBody, timeoutMs: 2500 });
     } catch {
       // Best-effort remote cancel
     }

@@ -125,8 +125,33 @@ class EmbeddedBrowserManager {
     const ses = session.fromPartition(this.partitionName);
     const ua = cleanUserAgent(ses.getUserAgent());
     if (ua) ses.setUserAgent(ua);
+    // Deny sensitive browser permissions by default (camera, mic, geolocation, notifications, clipboard)
+    if (typeof ses.setPermissionRequestHandler === 'function') {
+      ses.setPermissionRequestHandler((_wc, _perm, callback) => callback(false));
+    }
+    if (typeof ses.setPermissionCheckHandler === 'function') {
+      ses.setPermissionCheckHandler(() => false);
+    }
     this.sessionConfigured = true;
     return ses;
+  }
+
+  isBlockedInternalNavigation(rawUrl) {
+    const s = String(rawUrl || '').trim();
+    if (!s || s === 'about:blank') return false;
+    try {
+      const u = new URL(s);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return true;
+      const host = u.hostname.toLowerCase();
+      const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+      if ((host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1')
+        && (port === this.gatewayPort || (this.bridgePort && port === this.bridgePort))) {
+        return true;
+      }
+      return false;
+    } catch {
+      return true;
+    }
   }
 
   async startBridgeServer() {
@@ -202,10 +227,26 @@ class EmbeddedBrowserManager {
     }
 
     const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    let bodyBytes = 0;
+    for await (const chunk of req) {
+      bodyBytes += chunk.length;
+      if (bodyBytes > 1024 * 1024) {
+        res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'PAYLOAD_TOO_LARGE', message: 'Bridge request exceeds 1MB limit' }));
+        return;
+      }
+      chunks.push(chunk);
+    }
+    let body;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: 'INVALID_JSON', message: 'Malformed JSON body' }));
+      return;
+    }
     const cmd = String(body.command || '');
-    const args = body.args || {};
+    const args = body.args && typeof body.args === 'object' ? body.args : {};
 
     let result;
     if (cmd === 'status') {
@@ -321,6 +362,12 @@ class EmbeddedBrowserManager {
       if (oldest) this.closeTab(oldest);
     }
 
+    // Validate URL strictly BEFORE creating WebContentsView (prevents orphan blank tabs)
+    const safeUrl = normalizeBrowserUrl(initialUrl);
+    if (this.isBlockedInternalNavigation(safeUrl)) {
+      throw new Error('不允许在内置浏览器中打开受限协议或 AgentHub 内部控制端口');
+    }
+
     this.ensureSession();
     const id = `btab_${++this.seq}`;
     const view = new WebContentsView({
@@ -410,8 +457,28 @@ class EmbeddedBrowserManager {
       if (levelStr === 'error') this.broadcastState();
     });
 
+    wc.on('will-navigate', (event, targetUrl) => {
+      if (this.isBlockedInternalNavigation(targetUrl)) {
+        event.preventDefault();
+        this.pushConsoleLog(tab, 'error', `已拦截受限跳转: ${clipText(targetUrl, 160)}`, targetUrl, 0);
+        this.broadcastState();
+      }
+    });
+    wc.on('will-redirect', (event, targetUrl) => {
+      if (this.isBlockedInternalNavigation(targetUrl)) {
+        event.preventDefault();
+        this.pushConsoleLog(tab, 'error', `已拦截受限重定向: ${clipText(targetUrl, 160)}`, targetUrl, 0);
+        this.broadcastState();
+      }
+    });
+    wc.on('render-process-gone', (_e, details) => {
+      tab.loading = false;
+      tab.lastError = `网页渲染进程异常退出: ${details?.reason || 'unknown'}`;
+      this.pushConsoleLog(tab, 'error', tab.lastError, tab.url, 0);
+      this.broadcastState();
+    });
     wc.setWindowOpenHandler(({ url }) => {
-      if (/^https?:\/\//i.test(String(url || ''))) {
+      if (!this.isBlockedInternalNavigation(url) && /^https?:\/\//i.test(String(url || ''))) {
         try {
           if (this.tabs.size < MAX_TABS) {
             this.createTab(url, true);
@@ -439,10 +506,10 @@ class EmbeddedBrowserManager {
       } else if (params.selectionText) {
         items.push({ label: '复制选中文本', role: 'copy' });
       }
-      if (params.linkURL && /^https?:\/\//i.test(params.linkURL)) {
+      if (params.linkURL && /^https?:\/\//i.test(params.linkURL) && !this.isBlockedInternalNavigation(params.linkURL)) {
         items.push(
-          { label: '在新标签页打开链接', click: () => this.createTab(params.linkURL, true) },
-          { label: '用系统默认浏览器打开', click: () => shell.openExternal(params.linkURL) }
+          { label: '在新标签页打开链接', click: () => { try { this.createTab(params.linkURL, true); } catch { /* ignore */ } } },
+          { label: '用系统默认浏览器打开', click: () => shell.openExternal(params.linkURL).catch(() => {}) }
         );
       }
       items.push(
@@ -457,7 +524,6 @@ class EmbeddedBrowserManager {
     }
     this.syncActiveViewBounds();
 
-    const safeUrl = normalizeBrowserUrl(initialUrl);
     if (safeUrl && safeUrl !== 'about:blank') {
       tab.url = safeUrl;
       wc.loadURL(safeUrl).catch(() => {});
@@ -544,6 +610,9 @@ class EmbeddedBrowserManager {
 
   async navigate({ url, tabId = null, newTab = false, waitMs = 300, timeoutMs = 18000, byAgent = null } = {}) {
     const normalized = normalizeBrowserUrl(url);
+    if (this.isBlockedInternalNavigation(normalized)) {
+      throw new Error('不允许在内置浏览器中打开受限协议或 AgentHub 内部控制端口');
+    }
     if (byAgent) {
       this.notifyAgentActivity(byAgent, `正在打开 ${clipText(normalized, 64)}`);
     }
@@ -566,25 +635,37 @@ class EmbeddedBrowserManager {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        wc.removeListener('did-finish-load', onFinish);
-        wc.removeListener('did-fail-load', onFail);
+        if (!wc.isDestroyed()) {
+          wc.removeListener('did-finish-load', onFinish);
+          wc.removeListener('did-fail-load', onFail);
+          wc.removeListener('destroyed', onDestroyed);
+        }
         resolve(status);
       };
       const onFinish = () => done('loaded');
+      const onDestroyed = () => done('destroyed');
       const onFail = (_e, code, desc, _u, isMain) => {
-        if (!isMain || code === -3) return;
+        if (!isMain) return;
+        if (code === -3) { done('aborted'); return; }
         done(`failed:${code}:${desc}`);
       };
       const timer = setTimeout(() => done('timeout_partial'), Math.min(30000, Math.max(3000, Number(timeoutMs) || 18000)));
       wc.once('did-finish-load', onFinish);
+      wc.once('destroyed', onDestroyed);
       wc.on('did-fail-load', onFail);
     });
 
     tab.url = normalized;
     wc.loadURL(normalized).catch(() => {});
     const status = await loadDone;
+    if (status === 'destroyed' || wc.isDestroyed()) {
+      return { ok: false, tab_id: tab.id, status: 'destroyed', url: tab.url, title: tab.title, console_error_count: tab.errorCount };
+    }
     const settleDelay = Math.min(5000, Math.max(120, Number(waitMs) || 300));
     await new Promise((r) => setTimeout(r, settleDelay));
+    if (wc.isDestroyed()) {
+      return { ok: false, tab_id: tab.id, status: 'destroyed', url: tab.url, title: tab.title, console_error_count: tab.errorCount };
+    }
 
     tab.url = wc.getURL() || normalized;
     tab.title = wc.getTitle() || tab.url;
@@ -772,9 +853,14 @@ class EmbeddedBrowserManager {
     const pngBuf = img.toPNG();
     let filePath = null;
     if (saveDir) {
-      fs.mkdirSync(saveDir, { recursive: true });
+      const resolvedSave = path.win32.resolve(String(saveDir));
+      const allowedRoot = path.win32.resolve(this.getDataDir()).replace(/[\\]+$/, '').toLowerCase();
+      if (/^(?:\\\\|\/\/)/.test(String(saveDir)) || !resolvedSave.toLowerCase().startsWith(`${allowedRoot}\\`)) {
+        throw new Error('截图保存路径仅允许位于应用数据目录内，且不允许使用网络路径');
+      }
+      fs.mkdirSync(resolvedSave, { recursive: true });
       const safeName = String(filename || `browser-${Date.now()}.png`).replace(/[^a-zA-Z0-9._-]+/g, '_');
-      filePath = path.win32.join(saveDir, safeName.endsWith('.png') ? safeName : `${safeName}.png`);
+      filePath = path.win32.join(resolvedSave, /\.png$/i.test(safeName) ? safeName : `${safeName}.png`);
       fs.writeFileSync(filePath, pngBuf);
     }
 
@@ -807,7 +893,9 @@ class EmbeddedBrowserManager {
       await new Promise((r) => setTimeout(r, waitMs));
       actionResult = { waited_ms: waitMs };
     } else if (act === 'click') {
-      if (Number.isFinite(Number(x)) && Number.isFinite(Number(y)) && !selector && !text) {
+      const hasCoords = x !== null && x !== undefined && x !== '' && y !== null && y !== undefined && y !== ''
+        && Number.isFinite(Number(x)) && Number.isFinite(Number(y));
+      if (hasCoords && !selector && !text) {
         const cx = Math.round(Number(x));
         const cy = Math.round(Number(y));
         wc.sendInputEvent({ type: 'mouseDown', x: cx, y: cy, button: 'left', clickCount: 1 });
@@ -840,15 +928,25 @@ class EmbeddedBrowserManager {
         if (!el) return { found: false, message: '未找到输入框元素' };
         el.scrollIntoView({ block: 'center' });
         el.focus();
-        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-        const nextVal = doClear ? val : ((el.value || '') + val);
-        if (setter && ('value' in el)) setter.call(el, nextVal);
-        else if ('value' in el) el.value = nextVal;
-        else if (el.isContentEditable) el.innerText = doClear ? val : ((el.innerText || '') + val);
+        const tag = el.tagName;
+        if (tag === 'SELECT') {
+          el.value = val;
+        } else if (tag === 'TEXTAREA') {
+          const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+          const nextVal = doClear ? val : ((el.value || '') + val);
+          if (setter) setter.call(el, nextVal); else el.value = nextVal;
+        } else if (tag === 'INPUT') {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+          const nextVal = doClear ? val : ((el.value || '') + val);
+          if (setter) setter.call(el, nextVal); else el.value = nextVal;
+        } else if (el.isContentEditable) {
+          el.innerText = doClear ? val : ((el.innerText || '') + val);
+        } else {
+          return { found: false, message: '目标元素不是可输入控件: ' + tag.toLowerCase() };
+        }
         el.dispatchEvent(new Event('input', { bubbles: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
-        return { found: true, tag: el.tagName.toLowerCase(), length: nextVal.length };
+        return { found: true, tag: tag.toLowerCase(), length: String(el.value ?? el.innerText ?? '').length };
       })()`, true);
       if (submit) {
         wc.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
@@ -912,10 +1010,15 @@ class EmbeddedBrowserManager {
   }
 
   dispose() {
+    if (this.agentBannerTimer) {
+      clearTimeout(this.agentBannerTimer);
+      this.agentBannerTimer = null;
+    }
     for (const id of [...this.tabs.keys()]) {
       this.closeTab(id);
     }
     if (this.bridgeServer) {
+      try { this.bridgeServer.closeAllConnections?.(); } catch { /* ignore */ }
       try { this.bridgeServer.close(); } catch { /* ignore */ }
       this.bridgeServer = null;
     }

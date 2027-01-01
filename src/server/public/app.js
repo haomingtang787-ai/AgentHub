@@ -110,8 +110,19 @@ async function api(urlPath, opts = {}) {
     ...(opts.headers || {}),
   };
   const res = await fetch(urlPath, { ...opts, headers });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.message || data.error || `HTTP ${res.status}`);
+  const raw = await res.text();
+  let data = null;
+  try {
+    data = raw ? JSON.parse(raw) : {};
+  } catch {
+    data = null;
+  }
+  if (!res.ok) {
+    throw new Error(data?.message || data?.error || (raw ? raw.slice(0, 140) : `HTTP ${res.status}`));
+  }
+  if (data === null) {
+    throw new Error(`服务返回非 JSON 响应 (HTTP ${res.status})`);
+  }
   return data;
 }
 
@@ -163,7 +174,7 @@ function formatBytes(n) {
 }
 
 /* ---------------- Theme Management (Light / Dark / System + Windows TitleBarOverlay Sync) ---------------- */
-async function applyTheme(pref, persist = true) {
+async function applyTheme(pref, persist = true, { notifyDesktop = true } = {}) {
   state.themePref = ['light', 'dark', 'system'].includes(pref) ? pref : 'light';
   if (persist) localStorage.setItem(`${LS_PREFIX}theme`, state.themePref);
 
@@ -189,7 +200,7 @@ async function applyTheme(pref, persist = true) {
     const label = state.themePref === 'system' ? '跟随系统' : state.themePref === 'dark' ? '深色' : '浅色';
     btn.title = `当前外观：${label}（点击切换 浅色 / 深色 / 跟随系统）`;
   }
-  if (isElectron && window.agentHubDesktop?.setTheme) {
+  if (notifyDesktop && isElectron && window.agentHubDesktop?.setTheme) {
     window.agentHubDesktop.setTheme(state.themePref).catch(() => {});
   }
 }
@@ -197,14 +208,28 @@ async function applyTheme(pref, persist = true) {
 /* ---------------- Full Markdown + Lightweight Syntax Highlighter (Bounded Store) ---------------- */
 let codeBlockSeq = 0;
 const codeBlockStore = new Map();
+const codeTextToId = new Map();
 const MAX_CODE_STORE = 400;
 
 function storeCodeBlock(code) {
+  const key = String(code ?? '');
+  const existing = codeTextToId.get(key);
+  if (existing && codeBlockStore.has(existing)) {
+    // Touch entry in insertion order so live-stream re-renders reuse the same ID and never evict older blocks
+    codeBlockStore.delete(existing);
+    codeBlockStore.set(existing, key);
+    return existing;
+  }
   const cid = `cb_${++codeBlockSeq}`;
-  codeBlockStore.set(cid, code);
+  codeBlockStore.set(cid, key);
+  codeTextToId.set(key, cid);
   if (codeBlockStore.size > MAX_CODE_STORE) {
     const oldest = codeBlockStore.keys().next().value;
+    const oldText = codeBlockStore.get(oldest);
     codeBlockStore.delete(oldest);
+    if (oldText !== undefined && codeTextToId.get(oldText) === oldest) {
+      codeTextToId.delete(oldText);
+    }
   }
   return cid;
 }
@@ -580,8 +605,10 @@ function applyDrawerWidth(px, persist = true) {
   const drawer = $('chat-drawer');
   if (!drawer) return;
   const wsWidth = $('view-chat')?.clientWidth || window.innerWidth;
-  const maxW = Math.max(340, Math.min(Math.round(wsWidth * 0.72), Math.max(340, wsWidth - 380)));
-  const clamped = Math.max(340, Math.min(maxW, Math.round(Number(px) || 420)));
+  // At compact window widths (< 960px chat workspace), allow narrower drawer so nothing clips horizontally
+  const minW = wsWidth < 740 ? 280 : 320;
+  const maxW = Math.max(minW, Math.min(Math.round(wsWidth * 0.72), Math.max(minW, wsWidth - 330)));
+  const clamped = Math.max(minW, Math.min(maxW, Math.round(Number(px) || 420)));
   drawer.style.width = `${clamped}px`;
   state.browser.drawerWidth = clamped;
   if (persist) localStorage.setItem(`${LS_PREFIX}drawer_w`, String(clamped));
@@ -779,11 +806,22 @@ async function initBuiltInBrowser() {
         scheduleBrowserBoundsSync();
       }
     });
-    new MutationObserver(() => scheduleBrowserBoundsSync()).observe(document.body, {
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['class'],
-    });
+    const browserOverlayObserver = new MutationObserver(() => scheduleBrowserBoundsSync());
+    const observedNodes = new Set([
+      $('chat-drawer'),
+      $('view-chat'),
+      $('attach-popover'),
+      $('skill-popover'),
+      $('perm-popover'),
+      $('model-popover'),
+      $('inline-ac-popover'),
+      ...document.querySelectorAll('.modal'),
+    ]);
+    for (const node of observedNodes) {
+      if (node) {
+        browserOverlayObserver.observe(node, { attributes: true, attributeFilter: ['class'] });
+      }
+    }
   }
   state.browser.state = await window.agentHubDesktop.browser.getState();
   renderBuiltInBrowserChrome();
@@ -1291,10 +1329,16 @@ function hasActiveTextSelectionInChat() {
   return Boolean(anchor && $('chat-history')?.contains(anchor));
 }
 
+let loadRoomSeq = 0;
+
 async function loadCurrentRoom({ forceRender = false, prependBefore = null } = {}) {
   if (!state.currentRoomId) return;
+  const roomIdAtStart = state.currentRoomId;
+  const mySeq = ++loadRoomSeq;
   const qs = prependBefore ? `?limit=120&before=${encodeURIComponent(prependBefore)}` : '?limit=150';
-  const data = await api(`/api/rooms/${state.currentRoomId}${qs}`);
+  const data = await api(`/api/rooms/${roomIdAtStart}${qs}`);
+  // Discard stale response if user switched rooms while request was in flight
+  if (mySeq !== loadRoomSeq || state.currentRoomId !== roomIdAtStart) return;
   state.room = data.room;
 
   if (prependBefore) {
@@ -2585,6 +2629,7 @@ function renderMessages() {
   const container = timeline?.querySelector('.thread-container');
 
   codeBlockStore.clear();
+  codeTextToId.clear();
   msgStore.clear();
   for (const m of state.messages) msgStore.set(m.room_msg_id, m);
 
@@ -5102,6 +5147,13 @@ function renderSettingsView() {
       </div>
       <div class="settings-row">
         <div>
+          <div class="settings-row-title">关闭窗口时最小化到系统托盘</div>
+          <div class="muted">默认开启：点击右上角关闭按钮后隐藏至任务栏托盘，任务会在后台继续运行；右键托盘可查看剩余额度、近期开销或新建对话</div>
+        </div>
+        <input id="settings-tray-toggle" class="mini-toggle" type="checkbox" ${(s.close_to_tray !== false && d?.closeToTray !== false) ? 'checked' : ''} data-toggle-close-to-tray="true" />
+      </div>
+      <div class="settings-row">
+        <div>
           <div class="settings-row-title">Windows 开机自动启动</div>
           <div class="muted">${isPackaged ? '登录 Windows 后自动拉起 AgentHub（纯原生注册表启动项）' : '覆盖安装到本机后即可一键开启'}</div>
         </div>
@@ -5330,11 +5382,18 @@ function scheduleRefresh(needsCurrentRoom = true) {
   }, 240);
 }
 
+let sseHasConnectedOnce = false;
+
 function connectSse() {
   const es = new EventSource(`/api/events?last_event_id=${state.lastEventId}`);
   es.onopen = () => {
     $('sse-dot').classList.add('connected');
-    $('conn-label').textContent = '本地网关已就绪';
+    $('conn-label').textContent = '已连接';
+    if (sseHasConnectedOnce && state.currentRoomId) {
+      // Refresh room state on reconnect so missed completion events never leave stuck spinners
+      loadCurrentRoom().catch(() => {});
+    }
+    sseHasConnectedOnce = true;
   };
   es.onerror = () => {
     $('sse-dot').classList.remove('connected');
@@ -6420,6 +6479,26 @@ document.addEventListener('change', (e) => {
       toast(`保存失败: ${err.message}`, 'err');
     });
   }
+  else if (t.dataset.toggleCloseToTray !== undefined) {
+    const nextVal = Boolean(t.checked);
+    (async () => {
+      try {
+        const res = await api('/api/app/settings', {
+          method: 'PUT',
+          body: JSON.stringify({ close_to_tray: nextVal }),
+        });
+        if (isElectron && window.agentHubDesktop?.setCloseToTray) {
+          await window.agentHubDesktop.setCloseToTray(nextVal);
+        }
+        if (res && typeof res === 'object') state.appSettings = res.settings || res;
+        if (state.desktopInfo) state.desktopInfo.closeToTray = nextVal;
+        toast(nextVal ? '已开启：关闭窗口时最小化到系统托盘' : '已关闭：点击关闭按钮将直接退出应用');
+      } catch (err) {
+        t.checked = !nextVal;
+        toast(`保存失败: ${err.message}`, 'err');
+      }
+    })();
+  }
   else if (t.dataset.toggleLoginItem !== undefined && isElectron && window.agentHubDesktop?.setLaunchAtLogin) {
     window.agentHubDesktop.setLaunchAtLogin(t.checked).then((res) => {
       if (state.desktopInfo) state.desktopInfo.launchAtLogin = Boolean(res.launchAtLogin);
@@ -7425,6 +7504,10 @@ $('btn-export-room').addEventListener('click', async () => {
   if (!state.currentRoomId) return;
   try {
     const res = await fetch(`/api/rooms/${state.currentRoomId}/export`);
+    if (!res.ok) {
+      const errTxt = await res.text().catch(() => '');
+      throw new Error(errTxt.slice(0, 120) || `HTTP ${res.status}`);
+    }
     const md = await res.text();
     if (isElectron && window.agentHubDesktop?.saveFile) {
       const saved = await window.agentHubDesktop.saveFile({
@@ -7541,6 +7624,10 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     const collapsed = $('app-frame').classList.toggle('sidebar-collapsed');
     localStorage.setItem(`${LS_PREFIX}sb_collapsed`, collapsed ? '1' : '0');
+    requestAnimationFrame(() => {
+      if (!$('chat-drawer')?.classList.contains('hidden')) applyDrawerWidth(state.browser.drawerWidth, false);
+      else scheduleBrowserBoundsSync();
+    });
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
     e.preventDefault();
     openNewRoomModal();
@@ -7597,6 +7684,38 @@ document.addEventListener('keydown', (e) => {
     await loadRooms();
     if (isElectron && window.agentHubDesktop?.browser) {
       initBuiltInBrowser().catch(() => {});
+    }
+    if (isElectron && window.agentHubDesktop?.onTrayAction) {
+      window.agentHubDesktop.onTrayAction(async (payload) => {
+        if (!payload?.action) return;
+        if (payload.action === 'switch-view' && payload.view) {
+          switchView(payload.view);
+          if (payload.view === 'spend') loadSpendLedger(false).catch(() => {});
+        } else if (payload.action === 'new-chat') {
+          switchView('chat');
+          openNewRoomModal();
+        } else if (payload.action === 'open-browser') {
+          switchView('chat');
+          openBuiltInBrowser().catch(() => {});
+        } else if (payload.action === 'attach-screenshot' && payload.png_base64) {
+          switchView('chat');
+          await attachPngDataUrlToChat(
+            payload.png_base64,
+            `tray-snip-${Date.now()}.png`,
+            payload.width,
+            payload.height,
+            '托盘区域截屏'
+          );
+        } else if (payload.action === 'close-to-tray-changed') {
+          const enabled = Boolean(payload.enabled);
+          if (state.appSettings) state.appSettings.close_to_tray = enabled;
+          if (state.desktopInfo) state.desktopInfo.closeToTray = enabled;
+          const chk = $('settings-tray-toggle');
+          if (chk) chk.checked = enabled;
+        } else if (payload.action === 'theme-changed' && payload.theme) {
+          applyTheme(payload.theme, true, { notifyDesktop: false }).catch(() => {});
+        }
+      });
     }
     setTimeout(() => {
       loadAppSettings().then(() => {

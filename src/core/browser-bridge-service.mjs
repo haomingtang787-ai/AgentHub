@@ -22,13 +22,20 @@ export class BrowserBridgeService {
     const envUrl = String(process.env.AGENTHUB_BROWSER_BRIDGE_URL || '').trim();
     const envTok = String(process.env.AGENTHUB_BROWSER_BRIDGE_TOKEN || '').trim();
 
-    // Always prefer the fresh runtime file if present (handles Electron reconnects seamlessly)
+    // Always prefer the fresh runtime file if present AND its Electron PID is still alive
     const filePath = path.win32.join(this.config.storage.data_dir, 'browser-bridge.json');
     if (fs.existsSync(filePath)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-        if (parsed?.url && parsed?.token && /^http:\/\/127\.0\.0\.1:\d+$/i.test(parsed.url)) {
+        const pidAlive = (() => {
+          if (!parsed?.pid) return true;
+          try { process.kill(Number(parsed.pid), 0); return true; } catch { return false; }
+        })();
+        if (pidAlive && parsed?.url && parsed?.token && /^http:\/\/127\.0\.0\.1:\d+$/i.test(parsed.url)) {
           return { url: parsed.url, token: parsed.token };
+        }
+        if (!pidAlive) {
+          try { fs.unlinkSync(filePath); } catch { /* ignore */ }
         }
       } catch { /* fallback to env */ }
     }

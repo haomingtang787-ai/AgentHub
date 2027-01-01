@@ -932,18 +932,21 @@ export class WinCliAdapter {
       if (onProcessStarted && pid) {
         onProcessStarted({ pid, creationTime: null });
         getWindowsProcessInfo(pid).then((info) => {
-          if (info?.creation && onProcessStarted) {
+          if (!settled && info?.creation && onProcessStarted) {
             onProcessStarted({ pid, creationTime: info.creation });
           }
         }).catch(() => {});
       }
 
-      if (invocation.stdinText !== null) {
-        child.stdin.write(invocation.stdinText, 'utf8');
-        child.stdin.end();
-      } else {
-        child.stdin.end();
-      }
+      child.stdin.on('error', () => {});
+      child.stdout.on('error', () => {});
+      child.stderr.on('error', () => {});
+      try {
+        if (invocation.stdinText !== null && !child.stdin.destroyed) {
+          child.stdin.write(invocation.stdinText, 'utf8');
+        }
+        if (!child.stdin.destroyed) child.stdin.end();
+      } catch { /* child exited early before stdin drained */ }
 
       scheduleTimeoutCheck();
 
@@ -964,6 +967,7 @@ export class WinCliAdapter {
       const claudeStreamUsageByMsg = new Map();
       let claudeStreamUsageSeq = 0;
       let streamedReplyText = '';
+      const codexAgentTexts = new Map();
       let codexHadOutput = false;
       let codexNetErrCount = 0;
       let codexFastFailMsg = null;
@@ -1130,13 +1134,17 @@ export class WinCliAdapter {
         return { status: '正在思考与处理...', kind: 'tool' };
       };
 
+      const stdoutDecoder = encoding === 'utf-8' ? new TextDecoder('utf-8', { stream: true }) : null;
+      let stdoutTotalBytes = 0;
+      const MAX_RAW_BUFFER_BYTES = 16 * 1024 * 1024;
       child.stdout.on('data', (chunk) => {
-        stdoutChunks.push(chunk);
+        stdoutTotalBytes += chunk.length;
+        if (stdoutTotalBytes <= MAX_RAW_BUFFER_BYTES) stdoutChunks.push(chunk);
         // Any live stdout output from an interactive CLI proves the process is actively working
         if (isInteractiveCli && chunk && chunk.length > 0) {
           touchActivity();
         }
-        const text = decodeWindowsBytes(chunk, encoding);
+        const text = stdoutDecoder ? stdoutDecoder.decode(chunk, { stream: true }) : decodeWindowsBytes(chunk, encoding);
         lineBuf += text;
         const lines = lineBuf.split(/\r?\n/);
         lineBuf = lines.pop() ?? '';
@@ -1179,6 +1187,7 @@ export class WinCliAdapter {
               } else if (ev.type === 'content_block_delta' && ev.delta) {
                 if (ev.delta.type === 'text_delta' && typeof ev.delta.text === 'string' && ev.delta.text.length > 0) {
                   claudeStreamedChars += ev.delta.text.length;
+                  streamedReplyText += ev.delta.text;
                   extendDeadline(90000);
                   const speed = markFirstToken(ev.delta.text, false);
                   onStream({ delta: ev.delta.text, statusText: '正在输出...', ttftMs: speed.ttftMs, liveTokPerSec: speed.liveTokPerSec });
@@ -1442,6 +1451,8 @@ export class WinCliAdapter {
                   },
                 });
               } else if (it?.type === 'agent_message' && typeof it.text === 'string' && it.text.length > 0) {
+                codexAgentTexts.set(itId, it.text);
+                streamedReplyText = Array.from(codexAgentTexts.values()).join('\n\n');
                 extendDeadline(90000);
                 const speed = markFirstToken(it.text, true);
                 onStream?.({ fullText: it.text, statusText: '正在输出...', ttftMs: speed.ttftMs, liveTokPerSec: speed.liveTokPerSec });
@@ -1461,12 +1472,22 @@ export class WinCliAdapter {
         }
       });
 
+      const cleanupStagingSecrets = () => {
+        for (const secretName of ['mcp-config.json', 'copilot-mcp-config.json', 'dsh-overlay.yml', '.cancel']) {
+          try {
+            const p = path.win32.join(stagingDir, secretName);
+            if (fs.existsSync(p)) fs.unlinkSync(p);
+          } catch { /* ignore cleanup race */ }
+        }
+      };
+
       child.on('error', (err) => {
         if (settled) return;
         settled = true;
         clearTimeout(timeoutTimer);
         clearInterval(heartbeatTimer);
         this.activeHandles.delete(task.task_id);
+        cleanupStagingSecrets();
         resolve({
           outcome: 'failed',
           errorCode: 'PROCESS_ERROR',
@@ -1484,6 +1505,7 @@ export class WinCliAdapter {
         clearTimeout(timeoutTimer);
         clearInterval(heartbeatTimer);
         this.activeHandles.delete(task.task_id);
+        cleanupStagingSecrets();
 
         const stdoutText = decodeWindowsBytes(Buffer.concat(stdoutChunks), encoding);
         const stderrText = decodeWindowsBytes(Buffer.concat(stderrChunks), encoding);
