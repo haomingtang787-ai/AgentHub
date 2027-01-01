@@ -23,6 +23,7 @@ import { SessionSpendService } from './core/session-spend-service.mjs';
 import { AccountBalanceService } from './core/account-balance-service.mjs';
 import { AppUpdateService } from './core/app-update-service.mjs';
 import { WorkspaceService } from './core/workspace-service.mjs';
+import { BrowserBridgeService } from './core/browser-bridge-service.mjs';
 import { AdapterManager } from './adapters/adapter-manager.mjs';
 import { McpToolHub } from './mcp/mcp-tools.mjs';
 import { McpHttpServer } from './mcp/mcp-http-server.mjs';
@@ -114,8 +115,14 @@ export async function startGateway({
   const statsService = new StatsService({ db, eventBus });
   const maintenanceService = new MaintenanceService({ db, config, logger, statsService });
   const workspaceService = new WorkspaceService({ config, logger });
+  const browserBridgeService = new BrowserBridgeService({
+    config,
+    artifactStore,
+    permissionService,
+    logger,
+  });
   const skillHubService = new SkillHubService({ logger });
-  const cliUpdaterService = new CliUpdaterService({ permissionService, logger });
+  const cliUpdaterService = new CliUpdaterService({ config, permissionService, logger });
   const sessionSpendService = new SessionSpendService({
     db,
     roomService,
@@ -140,6 +147,7 @@ export async function startGateway({
     artifactStore,
     permissionService,
     eventBus,
+    browserBridgeService,
     logger,
   });
   const orchestrator = new Orchestrator({
@@ -186,6 +194,7 @@ export async function startGateway({
     appUpdateService,
     maintenanceService,
     workspaceService,
+    browserBridgeService,
     registryService,
     taskService,
     roomService,

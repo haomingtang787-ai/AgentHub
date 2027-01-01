@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { nowIso } from './ids.mjs';
@@ -12,6 +14,11 @@ function compareSemver(a, b) {
     if ((pa[i] || 0) > (pb[i] || 0)) return 1;
   }
   return 0;
+}
+
+function extractSemver(raw) {
+  const m = String(raw || '').match(/(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)/);
+  return m ? m[1] : null;
 }
 
 async function fetchNpmLatestVersion(pkgName, timeoutMs = 6000) {
@@ -40,10 +47,79 @@ async function fetchNpmLatestVersion(pkgName, timeoutMs = 6000) {
  * Strict local-first rule: NEVER queries external registries automatically at boot — only on user trigger!
  */
 export class CliUpdaterService {
-  constructor({ permissionService = null, logger = null } = {}) {
+  constructor({ config = null, permissionService = null, logger = null } = {}) {
+    this.config = config;
     this.permissionService = permissionService;
     this.logger = logger;
     this.lastCheck = null;
+    this.statePath = config?.storage?.data_dir
+      ? path.win32.join(config.storage.data_dir, 'cli-update-state.json')
+      : null;
+    this.verifiedState = this.loadVerifiedState();
+  }
+
+  loadVerifiedState() {
+    if (!this.statePath || !fs.existsSync(this.statePath)) return {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.statePath, 'utf8'));
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  saveVerifiedState() {
+    if (!this.statePath) return;
+    try {
+      fs.mkdirSync(path.win32.dirname(this.statePath), { recursive: true });
+      fs.writeFileSync(this.statePath, JSON.stringify(this.verifiedState, null, 2), 'utf8');
+    } catch { /* non-fatal */ }
+  }
+
+  recordVerifiedLatest(agentId, version) {
+    if (!agentId || !version) return;
+    this.verifiedState[agentId] = {
+      verified_version: String(version).trim(),
+      verified_at: nowIso(),
+    };
+    this.saveVerifiedState();
+  }
+
+  isRecentlyVerified(agentId, currentVersion, maxAgeMs = 24 * 60 * 60 * 1000) {
+    const rec = this.verifiedState?.[agentId];
+    if (!rec || !rec.verified_version || !currentVersion) return false;
+    if (String(rec.verified_version).trim() !== String(currentVersion).trim()) return false;
+    const ts = Date.parse(rec.verified_at || '');
+    return Number.isFinite(ts) && (Date.now() - ts) < maxAgeMs;
+  }
+
+  async probeBinaryVersion(cmd) {
+    if (!cmd) return null;
+    try {
+      const { stdout, stderr } = await execFileAsync(cmd, ['--version'], {
+        encoding: 'utf8',
+        timeout: 6000,
+        windowsHide: true,
+        shell: /\.(cmd|bat)$/i.test(cmd),
+      });
+      return extractSemver(`${stdout || ''}\n${stderr || ''}`);
+    } catch {
+      return null;
+    }
+  }
+
+  async stopAgyServerBeforeUpdate(cmd) {
+    if (!cmd) return;
+    try {
+      await execFileAsync(cmd, ['server', 'stop'], {
+        encoding: 'utf8',
+        timeout: 6000,
+        windowsHide: true,
+        shell: /\.(cmd|bat)$/i.test(cmd),
+      });
+    } catch {
+      // Non-fatal: server might already be inactive
+    }
   }
 
   async checkUpdates(discoverySnapshot) {
@@ -82,6 +158,9 @@ export class CliUpdaterService {
     const copIsVscodeShim = /vscode|copilot-shim/i.test(copFrom) || /Microsoft VS Code/i.test(agents.copilot?.resolved_command || '');
     const copStrategy = copIsVscodeShim ? 'vscode-bundled' : 'npm-global';
 
+    const agyCur = agents.agy?.detected_version || null;
+    const agyVerified = this.isRecentlyVerified('agy', agyCur);
+
     const report = {
       checked_at: nowIso(),
       agents: {
@@ -90,13 +169,17 @@ export class CliUpdaterService {
         agy: {
           agent_id: 'agy',
           installed: Boolean(agents.agy?.installed),
-          current_version: agents.agy?.detected_version || null,
-          latest_version: null,
+          current_version: agyCur,
+          latest_version: agyVerified ? agyCur : null,
           has_update: false,
+          verified_latest: agyVerified,
+          verified_at: agyVerified ? this.verifiedState.agy?.verified_at : null,
           resolved_from: agents.agy?.resolved_from || 'not-found',
           can_auto_update: Boolean(agents.agy?.installed),
           strategy: 'native-self-update',
-          note: 'Agy 通过内置 `agy update` 自行检查并更新',
+          note: agyVerified
+            ? '已通过 agy update 校验为最新版本'
+            : '独立发行版，点击右侧可检查并更新（无需依赖 npm）',
         },
         copilot: buildStatus('copilot', copilotLatest, copStrategy, {
           canAuto: !copIsVscodeShim,
@@ -128,6 +211,7 @@ export class CliUpdaterService {
     let cmd = '';
     let args = [];
     let label = '';
+    let timeoutMs = 120000;
 
     if (agentId === 'claude') {
       if (/npm|pkg-mgr|path-shim/i.test(a.resolved_from || '') || /\.js$/i.test(a.resolved_args?.[0] || '')) {
@@ -150,6 +234,8 @@ export class CliUpdaterService {
       cmd = a.resolved_command;
       args = ['update'];
       label = 'agy update';
+      // agy.exe binary is ~330MB; give generous timeout so downloads never time out mid-flight
+      timeoutMs = 300000;
     } else if (agentId === 'copilot') {
       const copIsVscodeShim = /vscode|copilot-shim/i.test(a.resolved_from || '') || /Microsoft VS Code/i.test(a.resolved_command || '');
       if (copIsVscodeShim) {
@@ -175,25 +261,65 @@ export class CliUpdaterService {
     });
 
     const t0 = Date.now();
-    try {
-      const { stdout, stderr } = await execFileAsync(cmd, args, {
+    const runExec = async () => {
+      if (agentId === 'agy') {
+        // Release Windows .exe file lock held by lingering `agy server` before self-replacement
+        await this.stopAgyServerBeforeUpdate(cmd);
+      }
+      return execFileAsync(cmd, args, {
         encoding: 'utf8',
-        timeout: 120000,
-        maxBuffer: 4 * 1024 * 1024,
+        timeout: timeoutMs,
+        maxBuffer: 8 * 1024 * 1024,
         windowsHide: true,
-        shell: /\.cmd$/i.test(cmd),
+        shell: /\.(cmd|bat)$/i.test(cmd),
       });
-      const output = `${stdout || ''}\n${stderr || ''}`.trim().slice(-1500);
-      return {
-        ok: true,
-        agent_id: agentId,
-        command: label,
-        duration_ms: Date.now() - t0,
-        output: output || '更新命令执行完成',
-      };
+    };
+
+    let stdout = '';
+    let stderr = '';
+    try {
+      const out = await runExec();
+      stdout = out.stdout || '';
+      stderr = out.stderr || '';
     } catch (err) {
-      const detail = `${err.stdout || ''}\n${err.stderr || ''}\n${err.message || ''}`.trim().slice(-1200);
-      throw Object.assign(new Error(`更新 @${agentId} 失败: ${detail}`), { status: 500 });
+      const firstDetail = `${err.stdout || ''}\n${err.stderr || ''}\n${err.message || ''}`;
+      const isRetryableWinLock = agentId === 'agy' && /(access is denied|being used by another process|ebusy|rename|lock|econnreset|timeout)/i.test(firstDetail);
+      if (isRetryableWinLock) {
+        this.logger?.warn('cli_updater.agy_retry_after_lock', { detail: firstDetail.slice(0, 300) });
+        await new Promise((r) => setTimeout(r, 1500));
+        try {
+          const retryOut = await runExec();
+          stdout = retryOut.stdout || '';
+          stderr = retryOut.stderr || '';
+        } catch (err2) {
+          const detail2 = `${err2.stdout || ''}\n${err2.stderr || ''}\n${err2.message || ''}`.trim().slice(-1200);
+          throw Object.assign(new Error(`更新 @${agentId} 失败（已自动重试一次）: ${detail2}`), { status: 500 });
+        }
+      } else {
+        const detail = firstDetail.trim().slice(-1200);
+        throw Object.assign(new Error(`更新 @${agentId} 失败: ${detail}`), { status: 500 });
+      }
     }
+
+    const output = `${stdout}\n${stderr}`.trim().slice(-1500);
+    const alreadyLatest = /already\s+(on|at)\s+the\s+latest|up[\s-]to[\s-]date|已是最新/i.test(output);
+    let postVersion = a.detected_version || null;
+    if (agentId === 'agy') {
+      const probed = await this.probeBinaryVersion(a.resolved_command);
+      if (probed) postVersion = probed;
+      if (postVersion) {
+        this.recordVerifiedLatest('agy', postVersion);
+      }
+    }
+
+    return {
+      ok: true,
+      agent_id: agentId,
+      command: label,
+      duration_ms: Date.now() - t0,
+      already_latest: alreadyLatest,
+      detected_version: postVersion,
+      output: output || '更新命令执行完成',
+    };
   }
 }

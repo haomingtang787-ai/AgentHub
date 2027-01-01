@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  html, body {
+    margin: 0; padding: 0; width: 100vw; height: 100vh; overflow: hidden;
+    background: #000; cursor: crosshair;
+    font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  }
+  #bg-canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+  #hud {
+    position: fixed; left: 50%; top: 18px; transform: translateX(-50%);
+    padding: 7px 14px; border-radius: 99px;
+    background: rgba(15, 23, 42, 0.86); color: #f8fafc;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    font-size: 12.5px; letter-spacing: 0.01em; pointer-events: none;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+    white-space: nowrap; z-index: 20;
+  }
+  #dim-badge {
+    position: fixed; display: none; padding: 3px 8px; border-radius: 6px;
+    background: rgba(15, 23, 42, 0.9); color: #ffffff;
+    font-family: Consolas, monospace; font-size: 11.5px; font-weight: 600;
+    pointer-events: none; z-index: 25; white-space: nowrap;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  }
+</style>
+</head>
+<body>
+  <canvas id="bg-canvas"></canvas>
+  <div id="hud">拖动框选截屏区域 · 松开鼠标立即附加到对话 · 双击截取全屏 · Esc / 右键取消</div>
+  <div id="dim-badge"></div>
+<script>
+(() => {
+  const canvas = document.getElementById('bg-canvas');
+  const ctx = canvas.getContext('2d');
+  const badge = document.getElementById('dim-badge');
+  let img = null;
+  let dpr = 1;
+  let dragging = false;
+  let sx = 0, sy = 0, cx = 0, cy = 0;
+
+  function draw() {
+    if (!img) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.42)';
+    ctx.fillRect(0, 0, w, h);
+
+    if (dragging) {
+      const rx = Math.min(sx, cx);
+      const ry = Math.min(sy, cy);
+      const rw = Math.abs(cx - sx);
+      const rh = Math.abs(cy - sy);
+      if (rw >= 4 && rh >= 4) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(rx * dpr, ry * dpr, rw * dpr, rh * dpr);
+        ctx.clip();
+        ctx.drawImage(img, 0, 0, w, h);
+        ctx.restore();
+
+        ctx.strokeStyle = '#3b82f6';
+        ctx.lineWidth = Math.max(2, Math.round(2 * dpr));
+        ctx.strokeRect(rx * dpr, ry * dpr, rw * dpr, rh * dpr);
+
+        badge.style.display = 'block';
+        badge.textContent = Math.round(rw * dpr) + ' × ' + Math.round(rh * dpr) + ' px';
+        const bx = Math.min(window.innerWidth - 130, Math.max(8, rx));
+        const by = ry > 32 ? (ry - 28) : (ry + rh + 8);
+        badge.style.left = bx + 'px';
+        badge.style.top = Math.min(window.innerHeight - 30, by) + 'px';
+      } else {
+        badge.style.display = 'none';
+      }
+    } else {
+      badge.style.display = 'none';
+    }
+  }
+
+  window.snipApi.onInit(({ dataUrl, scaleFactor }) => {
+    dpr = Number(scaleFactor) || window.devicePixelRatio || 1;
+    img = new Image();
+    img.onload = () => {
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      draw();
+    };
+    img.src = dataUrl;
+  });
+
+  window.addEventListener('mousedown', (e) => {
+    if (e.button === 2) {
+      window.snipApi.cancel();
+      return;
+    }
+    if (e.button !== 0) return;
+    dragging = true;
+    sx = cx = e.clientX;
+    sy = cy = e.clientY;
+    draw();
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    if (!dragging) return;
+    cx = e.clientX;
+    cy = e.clientY;
+    draw();
+  });
+
+  window.addEventListener('mouseup', (e) => {
+    if (!dragging || e.button !== 0) return;
+    dragging = false;
+    const rx = Math.min(sx, e.clientX);
+    const ry = Math.min(sy, e.clientY);
+    const rw = Math.abs(e.clientX - sx);
+    const rh = Math.abs(e.clientY - sy);
+    if (rw < 8 || rh < 8) {
+      draw();
+      return;
+    }
+    window.snipApi.complete({
+      x: rx / window.innerWidth,
+      y: ry / window.innerHeight,
+      w: rw / window.innerWidth,
+      h: rh / window.innerHeight,
+    });
+  });
+
+  window.addEventListener('dblclick', () => {
+    window.snipApi.complete({ x: 0, y: 0, w: 1, h: 1 });
+  });
+
+  window.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    window.snipApi.cancel();
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') window.snipApi.cancel();
+  });
+})();
+</script>
+</body>
+</html>

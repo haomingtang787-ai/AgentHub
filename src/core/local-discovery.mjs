@@ -415,6 +415,7 @@ async function discoverDshBinary(home, appData, localAppData, nodeExe, configFal
         return {
           executablePath: harnessExe,
           command: harnessExe,
+          entryPath: targetPath,
           args: ['--expose-internals', cliJs],
           probeArgs: ['--expose-internals', cliJs, '--version'],
           extraEnv: { ELECTRON_RUN_AS_NODE: '1' },
@@ -432,6 +433,7 @@ async function discoverDshBinary(home, appData, localAppData, nodeExe, configFal
             return {
               executablePath: ex,
               command: ex,
+              entryPath: targetPath,
               args: ['--expose-internals', js],
               probeArgs: ['--expose-internals', js, '--version'],
               extraEnv: { ELECTRON_RUN_AS_NODE: '1' },
@@ -719,52 +721,449 @@ async function discoverModelCatalog({ home, agyCommand, cacheDir = null, onAgyRe
   };
 }
 
+function isIgnorableAuxiliaryExe(fileName) {
+  return /^(?:unins\d*|uninstall.*|elevate|update|squirrel|crashpad.*|createdump|7z[a-z]*|vc_redist.*|setup.*|installer|restarter|elevator|fsnotifier|winprocesslisthelper)\.exe$/i.test(
+    String(fileName || '').trim()
+  );
+}
+
+function findMainExecutableInDir(dirPath, maxDepth = 1) {
+  if (!dirPath || !fs.existsSync(dirPath)) return null;
+  try {
+    if (!fs.statSync(dirPath).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  const queue = [{ dir: dirPath, depth: 0 }];
+  while (queue.length > 0) {
+    const { dir, depth } = queue.shift();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (ent.isFile() && /\.exe$/i.test(ent.name) && !isIgnorableAuxiliaryExe(ent.name)) {
+        return path.win32.join(dir, ent.name);
+      }
+    }
+    if (depth < maxDepth) {
+      for (const ent of entries) {
+        if (ent.isDirectory() && !/^(?:locales|resources|node_modules|cache|logs|crashpad|codecache|\..*)$/i.test(ent.name)) {
+          queue.push({ dir: path.win32.join(dir, ent.name), depth: depth + 1 });
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function extractExeFromRegistryValue(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const cleaned = s.replace(/,\s*-?\d+\s*$/, '').replace(/^"+|"+$/g, '').trim();
+  const exeMatch = cleaned.match(/^([A-Za-z]:\\[^"]*?\.exe)/i);
+  const candidate = exeMatch ? exeMatch[1] : cleaned;
+  if (/\.exe$/i.test(candidate) && fs.existsSync(candidate) && !isIgnorableAuxiliaryExe(path.win32.basename(candidate))) {
+    try {
+      if (fs.statSync(candidate).isFile()) return candidate;
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+async function scanWindowsUninstallRegistry(namePattern) {
+  const hives = [
+    'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+  ];
+  const matchedKeys = [];
+  await Promise.all(
+    hives.map(async (hive) => {
+      try {
+        const { stdout } = await execFileAsync('reg.exe', ['query', hive, '/s', '/v', 'DisplayName'], {
+          encoding: 'utf8',
+          timeout: 3500,
+          maxBuffer: 4 * 1024 * 1024,
+          windowsHide: true,
+        });
+        let curKey = null;
+        for (const rawLine of String(stdout || '').split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (/^HKEY_/i.test(line)) {
+            curKey = line;
+            continue;
+          }
+          const m = line.match(/^DisplayName\s+REG_\w+\s+(.+)$/i);
+          if (m && curKey) {
+            const displayName = m[1].trim();
+            if (namePattern.test(displayName)) {
+              matchedKeys.push({ key: curKey, displayName });
+            }
+          }
+        }
+      } catch { /* non-fatal */ }
+    })
+  );
+
+  const records = [];
+  await Promise.all(
+    matchedKeys.slice(0, 20).map(async ({ key, displayName }) => {
+      try {
+        const { stdout } = await execFileAsync('reg.exe', ['query', key], {
+          encoding: 'utf8',
+          timeout: 2000,
+          maxBuffer: 512 * 1024,
+          windowsHide: true,
+        });
+        const fields = {};
+        for (const rawLine of String(stdout || '').split(/\r?\n/)) {
+          const m = rawLine.trim().match(/^(DisplayVersion|InstallLocation|DisplayIcon|UninstallString)\s+REG_\w+\s+(.+)$/i);
+          if (m) fields[m[1].toLowerCase()] = m[2].trim();
+        }
+        const iconExe = extractExeFromRegistryValue(fields.displayicon);
+        const installLoc = fields.installlocation ? fields.installlocation.replace(/^"+|"+$/g, '').trim() : '';
+        const iconDirRaw = (fields.displayicon || '').replace(/,\s*-?\d+\s*$/, '').replace(/^"+|"+$/g, '').trim();
+        const uninstMatch = (fields.uninstallstring || '').match(/([A-Za-z]:\\[^"]*?\.exe)/i);
+        const candidateDirs = [
+          installLoc,
+          iconDirRaw && /^[A-Za-z]:\\/.test(iconDirRaw) ? path.win32.dirname(iconDirRaw) : '',
+          uninstMatch ? path.win32.dirname(uninstMatch[1]) : '',
+        ].filter(Boolean);
+        let appExe = iconExe;
+        if (!appExe) {
+          for (const d of candidateDirs) {
+            const foundExe = findMainExecutableInDir(d, 1);
+            if (foundExe) { appExe = foundExe; break; }
+          }
+        }
+        if (!appExe) return;
+        records.push({
+          displayName,
+          version: fields.displayversion || null,
+          appExe,
+          appDir: path.win32.dirname(appExe),
+        });
+      } catch { /* ignore */ }
+    })
+  );
+  return records;
+}
+
+function findInstalledVsCodeExtension(home, prefixes = []) {
+  if (!prefixes || prefixes.length === 0) return null;
+  const extRoot = path.win32.join(home, '.vscode', 'extensions');
+  if (!fs.existsSync(extRoot)) return null;
+  try {
+    const entries = fs.readdirSync(extRoot, { withFileTypes: true });
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue;
+      const low = ent.name.toLowerCase();
+      if (prefixes.some((p) => low.startsWith(p.toLowerCase()))) {
+        const full = path.win32.join(extRoot, ent.name);
+        if (fs.existsSync(path.win32.join(full, 'package.json'))) {
+          return full;
+        }
+      }
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
 /**
- * Passive Windows-wide scanner for additional local AI CLIs & coding tools
- * (modeled after CC-Switch's broad local ecosystem detection; excludes ollama & openclaw per user policy).
+ * Passive Windows-wide scanner for additional local AI CLIs, desktop apps & IDE extensions.
+ * STRICT REAL-RUNTIME POLICY:
+ * A tool is ONLY reported when a verified executable (.exe / .cmd / .bat) or active VS Code
+ * extension actually exists on disk. Uninstalled leftover dot-dirs or empty shell folders
+ * (e.g. ~/.cursor with only hooks.json, or TRAE folder with only debug.log) are strictly ignored.
+ * Excludes ollama & openclaw per user policy and excludes the 5 core team agents.
  */
 async function discoverOtherLocalAiTools(home, appData, localAppData) {
+  const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+
   const specs = [
-    { id: 'qoder', name: 'Qoder CLI / IDE', cmd: 'qoder', dotDir: '.qoder', progDir: 'Qoder CN', kind: 'cli+ide' },
-    { id: 'gemini', name: 'Gemini CLI', cmd: 'gemini', dotDir: '.gemini', progDir: null, kind: 'cli', requireCmd: true },
-    { id: 'opencode', name: 'OpenCode', cmd: 'opencode', dotDir: '.opencode', progDir: null, kind: 'cli' },
-    { id: 'kimi', name: 'Kimi CLI', cmd: 'kimi', dotDir: '.kimi', progDir: null, kind: 'cli' },
-    { id: 'qwen', name: 'Qwen Code CLI', cmd: 'qwen', dotDir: '.qwen', progDir: null, kind: 'cli' },
-    { id: 'aider', name: 'Aider CLI', cmd: 'aider', dotDir: '.aider', progDir: null, kind: 'cli' },
-    { id: 'cline', name: 'Cline', cmd: 'cline', dotDir: '.cline', progDir: null, kind: 'ide-agent' },
-    { id: 'codebuddy', name: 'CodeBuddy', cmd: 'codebuddy', dotDir: '.codebuddy', progDir: null, kind: 'cli+ide' },
-    { id: 'workbuddy', name: 'WorkBuddy', cmd: 'workbuddy', dotDir: '.workbuddy', progDir: null, kind: 'desktop-agent' },
-    { id: 'stepcode', name: 'StepCode', cmd: 'stepcode', dotDir: '.stepcode', progDir: null, kind: 'cli' },
-    { id: 'zcode', name: 'ZCode', cmd: 'zcode', dotDir: '.zcode', progDir: null, kind: 'cli' },
-    { id: 'grok', name: 'Grok Build', cmd: 'grok', dotDir: '.grok', progDir: null, kind: 'cli' },
-    { id: 'goose', name: 'Goose CLI', cmd: 'goose', dotDir: '.config\\goose', progDir: null, kind: 'cli' },
-    { id: 'kiro', name: 'Kiro', cmd: 'kiro', dotDir: '.kiro', progDir: 'Kiro', kind: 'ide-agent' },
-    { id: 'cursor', name: 'Cursor', cmd: 'cursor', dotDir: '.cursor', progDir: 'cursor', kind: 'ide-agent' },
-    { id: 'windsurf', name: 'Windsurf', cmd: 'windsurf', dotDir: '.windsurf', progDir: 'Windsurf', kind: 'ide-agent' },
-    { id: 'trae', name: 'TRAE', cmd: 'trae', dotDir: '.trae', progDir: 'TRAE SOLO CN', kind: 'ide-agent' },
+    {
+      id: 'qoder',
+      name: 'Qoder',
+      cmds: ['qoder'],
+      extraBins: [path.win32.join(home, '.qoder', 'entry', 'qoder.cmd')],
+      progDirs: ['Qoder CN', 'Qoder'],
+      regPattern: /^Qoder\b/i,
+      kind: 'cli+ide',
+    },
+    {
+      id: 'workbuddy',
+      name: 'WorkBuddy',
+      cmds: ['workbuddy'],
+      extraBins: [],
+      progDirs: ['WorkBuddy'],
+      regPattern: /^WorkBuddy\b/i,
+      kind: 'desktop-agent',
+    },
+    {
+      id: 'grok',
+      name: 'Grok Build',
+      cmds: ['grok'],
+      extraBins: [],
+      progDirs: ['Grok Build'],
+      regPattern: /^Grok\s*Build\b/i,
+      kind: 'cli',
+    },
+    {
+      id: 'gemini',
+      name: 'Gemini CLI',
+      cmds: ['gemini'],
+      extraBins: [],
+      progDirs: [],
+      regPattern: null,
+      kind: 'cli',
+    },
+    {
+      id: 'opencode',
+      name: 'OpenCode',
+      cmds: ['opencode'],
+      extraBins: [],
+      progDirs: ['OpenCode'],
+      regPattern: /^OpenCode\b/i,
+      kind: 'cli',
+    },
+    {
+      id: 'kimi',
+      name: 'Kimi CLI',
+      cmds: ['kimi'],
+      extraBins: [],
+      progDirs: [],
+      regPattern: null,
+      kind: 'cli',
+    },
+    {
+      id: 'qwen',
+      name: 'Qwen Code CLI',
+      cmds: ['qwen'],
+      extraBins: [],
+      progDirs: [],
+      regPattern: null,
+      kind: 'cli',
+    },
+    {
+      id: 'aider',
+      name: 'Aider CLI',
+      cmds: ['aider'],
+      extraBins: [],
+      progDirs: [],
+      regPattern: null,
+      kind: 'cli',
+    },
+    {
+      id: 'cline',
+      name: 'Cline',
+      cmds: ['cline'],
+      extraBins: [],
+      progDirs: [],
+      regPattern: /^Cline\b/i,
+      vscodePrefixes: ['saoudrizwan.claude-dev-'],
+      kind: 'ide-agent',
+    },
+    {
+      id: 'roocode',
+      name: 'Roo Code',
+      cmds: [],
+      extraBins: [],
+      progDirs: [],
+      regPattern: null,
+      vscodePrefixes: ['rooveterinaryinc.roo-cline-'],
+      kind: 'ide-agent',
+    },
+    {
+      id: 'codebuddy',
+      name: 'CodeBuddy',
+      cmds: ['codebuddy'],
+      extraBins: [],
+      progDirs: ['CodeBuddy', 'CodeBuddy CN'],
+      regPattern: /^CodeBuddy\b/i,
+      vscodePrefixes: ['tencent-cloud.coding-copilot-'],
+      kind: 'cli+ide',
+    },
+    {
+      id: 'stepcode',
+      name: 'StepCode',
+      cmds: ['stepcode'],
+      extraBins: [],
+      progDirs: ['StepCode'],
+      regPattern: /^StepCode\b/i,
+      kind: 'cli',
+    },
+    {
+      id: 'zcode',
+      name: 'ZCode',
+      cmds: ['zcode'],
+      extraBins: [],
+      progDirs: ['ZCode'],
+      regPattern: /^ZCode\b/i,
+      kind: 'cli',
+    },
+    {
+      id: 'goose',
+      name: 'Goose CLI',
+      cmds: ['goose'],
+      extraBins: [],
+      progDirs: ['Goose'],
+      regPattern: /^Goose\b/i,
+      kind: 'cli',
+    },
+    {
+      id: 'kiro',
+      name: 'Kiro',
+      cmds: ['kiro'],
+      extraBins: [],
+      progDirs: ['Kiro'],
+      regPattern: /^Kiro\b/i,
+      kind: 'ide-agent',
+    },
+    {
+      id: 'cursor',
+      name: 'Cursor',
+      cmds: ['cursor'],
+      extraBins: [],
+      progDirs: ['cursor', 'Cursor'],
+      regPattern: /^Cursor\b/i,
+      kind: 'ide-agent',
+    },
+    {
+      id: 'windsurf',
+      name: 'Windsurf',
+      cmds: ['windsurf'],
+      extraBins: [],
+      progDirs: ['Windsurf'],
+      regPattern: /^Windsurf\b/i,
+      kind: 'ide-agent',
+    },
+    {
+      id: 'trae',
+      name: 'TRAE',
+      cmds: ['trae'],
+      extraBins: [],
+      progDirs: ['Trae', 'TRAE', 'Trae CN', 'TRAE SOLO CN'],
+      regPattern: /^TRAE\b/i,
+      kind: 'ide-agent',
+    },
   ];
+
+  const regCombinedPattern = /^(?:Qoder|WorkBuddy|Grok\s*Build|OpenCode|Cline|CodeBuddy|StepCode|ZCode|Goose|Kiro|Cursor|Windsurf|TRAE)\b/i;
+  const regApps = await scanWindowsUninstallRegistry(regCombinedPattern);
 
   const found = await Promise.all(
     specs.map(async (s) => {
-      const whereHits = s.cmd ? await whereWindows(s.cmd) : [];
-      const dotPath = s.dotDir ? path.win32.join(home, s.dotDir) : '';
-      const hasDot = Boolean(dotPath && fs.existsSync(dotPath));
-      const progPath = s.progDir ? path.win32.join(localAppData, 'Programs', s.progDir) : '';
-      const hasProg = Boolean(progPath && fs.existsSync(progPath));
-      if (s.requireCmd && whereHits.length === 0) return null;
-      if (whereHits.length === 0 && !hasDot && !hasProg) return null;
+      // 1. Verified CLI binary in PATH or explicit known bin path
+      let cliPath = null;
+      for (const c of s.cmds || []) {
+        const hits = await whereWindows(c);
+        const validHit = hits.find((h) => fs.existsSync(h));
+        if (validHit) {
+          cliPath = validHit;
+          break;
+        }
+      }
+      if (!cliPath) {
+        for (const extra of s.extraBins || []) {
+          if (extra && fs.existsSync(extra)) {
+            try {
+              if (fs.statSync(extra).isFile()) {
+                cliPath = extra;
+                break;
+              }
+            } catch { /* ignore */ }
+          }
+        }
+      }
+
+      // 2. Verified desktop/IDE executable via Windows Uninstall registry or standard install dirs
+      let appExe = null;
+      let appDir = null;
+      let version = null;
+      let displayName = s.name;
+
+      // For generic-named CLI binaries (like ~/.grok/bin/agent.exe), confirm --version actually belongs to this tool
+      if (cliPath && s.verifyVersionPattern) {
+        const probe = await probeCliVersion(cliPath, ['--version'], 2500);
+        if (!probe.ok || !s.verifyVersionPattern.test(probe.output || '')) {
+          cliPath = null;
+        } else if (probe.version) {
+          version = probe.version;
+        }
+      }
+      if (s.regPattern) {
+        const regHit = regApps.find((r) => s.regPattern.test(r.displayName));
+        if (regHit) {
+          appExe = regHit.appExe;
+          appDir = regHit.appDir;
+          version = regHit.version;
+          // Keep clean concise name (strip trailing version number from DisplayName)
+          const cleaned = regHit.displayName.replace(/\s+\d+\.\d+(?:\.\d+)*\s*$/, '').trim();
+          if (cleaned) displayName = cleaned;
+        }
+      }
+      if (!appExe && Array.isArray(s.progDirs)) {
+        const roots = [path.win32.join(localAppData, 'Programs'), programFiles, programFilesX86];
+        for (const dirName of s.progDirs) {
+          for (const root of roots) {
+            const candidateDir = path.win32.join(root, dirName);
+            const exe = findMainExecutableInDir(candidateDir, 1);
+            if (exe) {
+              appExe = exe;
+              appDir = candidateDir;
+              break;
+            }
+          }
+          if (appExe) break;
+        }
+      }
+
+      // 3. Verified IDE extension
+      const extDir = findInstalledVsCodeExtension(home, s.vscodePrefixes);
+
+      // Strict filter: require at least one real verified executable or installed IDE extension!
+      if (!cliPath && !appExe && !extDir) return null;
+
+      let statusLabel = '已安装';
+      if (cliPath && appExe) statusLabel = 'CLI + 应用';
+      else if (cliPath) statusLabel = 'CLI 可用';
+      else if (appExe) statusLabel = '桌面应用';
+      else if (extDir) statusLabel = 'VS Code 扩展';
+
       return {
         id: s.id,
-        name: s.name,
+        name: displayName,
+        version,
         kind: s.kind,
-        cli_path: whereHits[0] || null,
-        config_dir: hasDot ? dotPath : null,
-        app_dir: hasProg ? progPath : null,
-        has_cli: whereHits.length > 0,
+        status_label: statusLabel,
+        cli_path: cliPath,
+        app_exe: appExe,
+        app_dir: appDir,
+        ext_dir: extDir,
+        has_cli: Boolean(cliPath),
       };
     })
   );
   return found.filter(Boolean);
+}
+
+function hasDshHeadlessApiKey(home) {
+  if (String(process.env.DEEPSEEK_API_KEY || '').trim()) return true;
+  const dshHome = process.env.DSH_HOME && fs.existsSync(process.env.DSH_HOME)
+    ? process.env.DSH_HOME
+    : path.win32.join(home, '.dsh');
+  const patchPath = path.win32.join(dshHome, 'profiles', 'headless', 'cordis.patch.yml');
+  if (fs.existsSync(patchPath)) {
+    try {
+      const raw = fs.readFileSync(patchPath, 'utf8');
+      if (/\bapiKey\s*:\s*['"]?sk-[A-Za-z0-9_-]{8,}/i.test(raw)) return true;
+    } catch { /* ignore */ }
+  }
+  return false;
 }
 
 /**
@@ -872,13 +1271,34 @@ export class LocalDiscoveryService {
         };
       }
       const probe = await probeCliVersion(bin.command, bin.probeArgs, 6000, bin.extraEnv || {});
+      if (agentId === 'dsh' && probe.ok && !hasDshHeadlessApiKey(home)) {
+        return {
+          agent_id: agentId,
+          installed: true,
+          available: false,
+          status_badge: '版本不可用',
+          unavailable_reason: '当前版本暂不可用，请等待 dsh 官方更新',
+          detected_version: probe.version,
+          resolved_command: bin.command,
+          resolved_executable: bin.executablePath,
+          resolved_entry_path: bin.entryPath || null,
+          resolved_args: bin.args,
+          probe_args: bin.probeArgs,
+          resolved_from: bin.source,
+          probe_ms: probe.durationMs,
+          probe_detail: `版本不可用（v${probe.version || '?'} 暂不支持无头账号鉴权，请等待 dsh 官方更新）`,
+        };
+      }
       return {
         agent_id: agentId,
         installed: true,
         available: probe.ok,
+        status_badge: probe.ok ? '可用' : '不可用',
+        unavailable_reason: probe.ok ? null : probe.output,
         detected_version: probe.version,
         resolved_command: bin.command,
         resolved_executable: bin.executablePath,
+        resolved_entry_path: bin.entryPath || null,
         resolved_args: bin.args,
         probe_args: bin.probeArgs,
         resolved_from: bin.source,

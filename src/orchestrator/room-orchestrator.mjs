@@ -1004,7 +1004,7 @@ export class RoomOrchestrator {
       if (supportsNativeMcp) {
         collabHint = [
           `同群可协作成员：${others}。`,
-          `协作技巧：① 当你打算拉其他成员讨论分工、联合评审或分工干活时，先简短输出 1 句话告诉用户你的安排（如“收到，我先拉 @${examplePeerId} 一起评审/对齐”），再调用工具，避免用户干等看不到进度；② 同时咨询多位成员时，优先调用一次 \`gateway_ask_agents\` 并行询问（单人则用 \`gateway_ask_agent\`），不要串行一个个等；③ 当团队就岗位分工、目录归属或项目目标/技术栈/里程碑达成一致时，直接调用 \`gateway_set_team_roles\` 和 \`gateway_update_project_charter\` 写入项目章程持久化，确保后续开启新对话也不会遗忘；④ 也可以在回复末尾用 \`<<CALL @${examplePeerId}>>具体问题<</CALL>>\` 交棒（剩余步数：${remainingHops}）。`,
+          `协作技巧：① 当你打算拉其他成员讨论分工、联合评审或分工干活时，先简短输出 1 句话告诉用户你的安排（如“收到，我先拉 @${examplePeerId} 一起评审/对齐”），再调用工具，避免用户干等看不到进度；② 同时咨询多位成员时，优先调用一次 \`gateway_ask_agents\` 并行询问（单人则用 \`gateway_ask_agent\`），不要串行一个个等；③ 当团队就岗位分工、目录归属或项目目标/技术栈/里程碑达成一致时，直接调用 \`gateway_set_team_roles\` 和 \`gateway_update_project_charter\` 写入项目章程持久化，确保后续开启新对话也不会遗忘；④ 需要查阅公网文档或实机打开本地开发服务器验收页面/截图/查控制台报错时，可直接调用内置浏览器 MCP 工具 \`gateway_browser_open\` / \`gateway_browser_inspect\` / \`gateway_browser_interact\` / \`gateway_browser_screenshot\` / \`gateway_browser_console\`（用户会在右侧内置浏览器面板实时看到操作过程）；⑤ 也可以在回复末尾用 \`<<CALL @${examplePeerId}>>具体问题<</CALL>>\` 交棒（剩余步数：${remainingHops}）。`,
         ].join('\n');
       } else {
         collabHint = [

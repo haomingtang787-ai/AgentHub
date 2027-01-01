@@ -14,11 +14,11 @@
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
       </button>
       <div class="app-mark" aria-hidden="true">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-          <path d="M12 2.5L20.2 7.25V16.75L12 21.5L3.8 16.75V7.25L12 2.5Z" stroke="currentColor" stroke-width="1.8" fill="var(--brand-soft)"/>
-          <circle cx="12" cy="8.5" r="2" fill="#d97706"/>
-          <circle cx="8.5" cy="14.5" r="2" fill="#059669"/>
-          <circle cx="15.5" cy="14.5" r="2" fill="#7c3aed"/>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z"/>
+          <path d="M12 12L20 7.5"/>
+          <path d="M12 12V21"/>
+          <path d="M12 12L4 7.5"/>
         </svg>
       </div>
       <span class="app-title">AgentHub</span>
@@ -101,7 +101,7 @@
         <button class="sb-nav-item sb-footer-settings" data-view="settings" title="应用设置、协作团队开关与版本更新 (Ctrl+,)">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           <span>设置与团队</span>
-          <span class="sb-pill" id="sb-ver-pill">v1.5.0</span>
+          <span class="sb-pill" id="sb-ver-pill">v1.6.0</span>
           <span class="sb-dot hidden" id="sb-update-dot"></span>
         </button>
       </div>
@@ -119,11 +119,11 @@
               <span id="hdr-proj-tag" class="proj-hdr-tag">章程</span>
             </button>
             <button id="btn-open-project-milestones" class="proj-ms-pill hidden" title="打开项目里程碑任务板（按阶段推进、实机验收打勾，新对话自动延续进度）">
-              <span>☑</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
               <span id="hdr-ms-label">里程碑 0/0</span>
             </button>
             <h1 id="room-title" class="editable-title" title="双击重命名会话">多 Agent 协作群聊</h1>
-            <span id="hdr-direct-pill" class="hdr-direct-pill hidden" title="1对1 专属私聊：消息直达该成员，需要时 TA 仍可后台呼叫其他成员并传话">🔒 私聊</span>
+            <span id="hdr-direct-pill" class="hdr-direct-pill hidden" title="1对1 专属私聊：消息直达该成员，需要时 TA 仍可后台呼叫其他成员并传话">私聊</span>
             <button id="btn-open-ws" class="ws-pill" title="点击打开右侧工作区变更与文件台（可在设置中切换目录）">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
               <span id="hdr-ws-label">...</span>
@@ -153,7 +153,10 @@
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
             </button>
             <span class="hdr-sep"></span>
-            <button id="btn-toggle-drawer" class="hdr-icon-btn" title="展开/收起右侧工作区与工件台 (Ctrl+\)">
+            <button id="btn-open-browser-pane" class="hdr-icon-btn" title="打开内置浏览器（支持自由浏览公网、本地开发预览、截图/抓报错与 Agent 协同操控）">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            </button>
+            <button id="btn-toggle-drawer" class="hdr-icon-btn" title="展开/收起右侧工作区、浏览器与工件台 (Ctrl+\)">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
             </button>
           </div>
@@ -199,6 +202,66 @@
             <div id="inline-ac-popover" class="inline-ac-popover hidden">
               <div id="inline-ac-head" class="inline-ac-head">快捷引用</div>
               <div id="inline-ac-list" class="popover-list"></div>
+            </div>
+
+            <!-- Floating + Attachment & Screenshot Popover -->
+            <div id="attach-popover" class="ctrl-popover attach-popover hidden">
+              <div class="ctrl-pop-title">截屏与附件</div>
+              <button type="button" class="attach-opt" data-attach-action="snip-region">
+                <span class="attach-opt-ico">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v4M2 6h4M18 2v4M22 6h-4M6 22v-4M2 18h4M18 22v-4M22 18h-4"/><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>
+                </span>
+                <span class="attach-opt-body">
+                  <span class="attach-opt-name">区域截屏（框选）</span>
+                  <span class="attach-opt-desc">拖动框选屏幕任意区域，松开立即附加为图片</span>
+                </span>
+              </button>
+              <button type="button" class="attach-opt" data-attach-action="snip-hide-window">
+                <span class="attach-opt-ico">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
+                </span>
+                <span class="attach-opt-body">
+                  <span class="attach-opt-name">隐藏本窗口并截屏</span>
+                  <span class="attach-opt-desc">先收起 AgentHub 再框选背后应用或桌面，完成后自动恢复</span>
+                </span>
+              </button>
+              <button type="button" class="attach-opt" data-attach-action="snip-browser">
+                <span class="attach-opt-ico">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                </span>
+                <span class="attach-opt-body">
+                  <span class="attach-opt-name">截取内置浏览器当前页</span>
+                  <span class="attach-opt-desc">将右侧浏览器画面一键保存并附加到群聊</span>
+                </span>
+              </button>
+              <button type="button" class="attach-opt" data-attach-action="paste-clipboard-img">
+                <span class="attach-opt-ico">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
+                </span>
+                <span class="attach-opt-body">
+                  <span class="attach-opt-name">粘贴剪贴板图片</span>
+                  <span class="attach-opt-desc">直接读取 Win+Shift+S 或复制的截图（也支持 Ctrl+V）</span>
+                </span>
+              </button>
+              <div class="attach-opt-sep"></div>
+              <button type="button" class="attach-opt" data-attach-action="pick-files">
+                <span class="attach-opt-ico">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                </span>
+                <span class="attach-opt-body">
+                  <span class="attach-opt-name">附加本地文件 / 图片</span>
+                  <span class="attach-opt-desc">选择本机代码、文档或图片附加给 Agent</span>
+                </span>
+              </button>
+              <button type="button" class="attach-opt" data-attach-action="pick-folders">
+                <span class="attach-opt-ico">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                </span>
+                <span class="attach-opt-body">
+                  <span class="attach-opt-name">引用本地文件夹</span>
+                  <span class="attach-opt-desc">跨目录安全授权 Agent 读取整个文件夹</span>
+                </span>
+              </button>
             </div>
 
             <!-- Floating /skill Popover -->
@@ -250,7 +313,7 @@
             <div class="composer-card">
               <div id="direct-target-banner" class="direct-target-banner hidden">
                 <div class="direct-banner-left">
-                  <span class="direct-lock-ico">🔒</span>
+                  <svg class="direct-lock-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
                   <span id="direct-banner-text">私聊直达</span>
                 </div>
                 <div class="direct-banner-acts">
@@ -281,7 +344,7 @@
                 <textarea id="chat-input" rows="2" placeholder="输入问题、粘贴截图 (Ctrl+V)、拖入文件夹/文件、输入 @ 引用成员/文件夹/文件或 / 调用技能…"></textarea>
                 <div class="dock-footer">
                   <div class="dock-controls-left">
-                    <button type="button" id="btn-attach-file" class="ctrl-icon-btn" title="附加本地文件或图片（也支持直接粘贴截图或拖入）">
+                    <button type="button" id="btn-attach-file" class="ctrl-icon-btn" title="截屏、粘贴图片或附加本地文件（支持区域框选截屏）">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                     </button>
                     <button type="button" id="btn-attach-folder" class="ctrl-icon-btn" title="引用本地文件夹（可多选，支持跨工作区直接授权 Agent 读取）">
@@ -317,23 +380,25 @@
         </div>
       </main>
 
-      <!-- Upgraded 3-Tab Right Workbench Drawer (Workspace Git Diff / File & Artifact Preview / Call-Chain) -->
+      <!-- Upgraded 4-Tab Resizable Right Workbench Drawer (Workspace / Preview / Browser / Call-Chain) -->
       <aside id="chat-drawer" class="chat-drawer hidden">
+        <div id="drawer-resize-handle" class="drawer-resize-handle" title="左右拖动调整面板宽度"></div>
         <div class="drawer-head">
           <div class="drawer-tabs" id="drawer-tabs">
             <button type="button" class="drawer-tab active" data-dtab="workspace">工作区 <span id="drawer-dirty-cnt" class="drawer-cnt hidden">0</span></button>
+            <button type="button" class="drawer-tab" data-dtab="browser">浏览器 <span id="drawer-browser-err-cnt" class="drawer-cnt err hidden">0</span></button>
             <button type="button" class="drawer-tab" data-dtab="preview">预览与工件</button>
             <button type="button" class="drawer-tab" data-dtab="dag">调用链</button>
           </div>
           <div style="display:flex;align-items:center;gap:2px;">
-            <button id="btn-drawer-refresh" class="hdr-icon-btn" title="刷新工作区状态">
+            <button id="btn-drawer-refresh" class="hdr-icon-btn" title="刷新当前面板">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
             </button>
             <button id="btn-close-drawer" class="hdr-icon-btn" title="收起">×</button>
           </div>
         </div>
 
-        <div class="drawer-body">
+        <div id="drawer-body" class="drawer-body">
           <!-- Tab 1: Live Workspace Git Status & Diff -->
           <div id="drawer-pane-workspace" class="drawer-pane active">
             <div id="drawer-ws-summary" class="ws-summary-card"></div>
@@ -351,7 +416,84 @@
             </div>
           </div>
 
-          <!-- Tab 2: Rich File & Artifact Preview -->
+          <!-- Tab 2: Built-In Chromium Browser (Local Dev Preview + Free Public Web + Agent MCP Collaboration) -->
+          <div id="drawer-pane-browser" class="drawer-pane browser-pane">
+            <div class="browser-tabs-bar">
+              <div id="browser-tabs-strip" class="browser-tabs-strip"></div>
+              <button type="button" id="btn-browser-new-tab" class="browser-tab-add" title="新建标签页">+</button>
+            </div>
+
+            <div class="browser-nav-bar">
+              <button type="button" id="btn-browser-back" class="browser-ico-btn" title="后退" disabled>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+              </button>
+              <button type="button" id="btn-browser-fwd" class="browser-ico-btn" title="前进" disabled>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+              </button>
+              <button type="button" id="btn-browser-reload" class="browser-ico-btn" title="刷新 / 停止">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              </button>
+              <form id="browser-url-form" class="browser-url-form">
+                <input id="browser-url-input" type="text" placeholder="输入公网网址、搜索词或 localhost:5173..." autocomplete="off" spellcheck="false" />
+              </form>
+              <button type="button" id="btn-browser-devtools" class="browser-ico-btn" title="打开 Chrome DevTools 调试器">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+              </button>
+              <button type="button" id="btn-browser-wide" class="browser-ico-btn" title="切换宽屏 / 标准宽度">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+              </button>
+              <button type="button" id="btn-browser-ext" class="browser-ico-btn" title="在系统默认浏览器中打开当前页">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+              </button>
+            </div>
+
+            <div class="browser-tools-bar">
+              <div class="browser-tools-left">
+                <button type="button" id="btn-browser-probe" class="browser-chip" title="扫描本机常见开发端口 (3000/4173/5173/8000/8080)">探测本地</button>
+                <div id="browser-local-pills" class="browser-local-pills"></div>
+                <span id="browser-agent-pill" class="browser-agent-pill hidden">Agent 操控中</span>
+              </div>
+              <div class="browser-tools-right">
+                <button type="button" id="btn-browser-capture" class="browser-chip primary" title="截取当前网页/3D画面并直接附加到聊天输入框">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+                  <span>截图发群聊</span>
+                </button>
+                <button type="button" id="btn-browser-errors" class="browser-chip" title="将捕获到的控制台报错贴入对话框交给 Agent 修复">报错 0</button>
+                <button type="button" id="btn-browser-clear-console" class="browser-chip" title="清空当前标签页控制台日志">清日志</button>
+              </div>
+            </div>
+
+            <div id="browser-viewport-host" class="browser-viewport-host">
+              <div id="browser-empty-home" class="browser-empty-home">
+                <div class="browser-home-ico">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                </div>
+                <div class="browser-home-title">内置浏览器工作台</div>
+                <div class="browser-home-desc">支持自由浏览公网网页、实时预览本机开发服务（含 WebGL / Three.js），并支持群内 Agent 通过 MCP 协同巡检、截图与排查报错。</div>
+                <div class="browser-quick-grid">
+                  <button type="button" class="browser-quick-card" data-browser-go="http://localhost:5173">
+                    <strong>Vite 本地预览</strong>
+                    <span>http://localhost:5173</span>
+                  </button>
+                  <button type="button" class="browser-quick-card" data-browser-go="https://github.com">
+                    <strong>GitHub</strong>
+                    <span>代码仓库与文档</span>
+                  </button>
+                  <button type="button" class="browser-quick-card" data-browser-go="https://www.bing.com">
+                    <strong>必应搜索</strong>
+                    <span>公网自由检索</span>
+                  </button>
+                  <button type="button" class="browser-quick-card" data-browser-go="https://threejs.org/docs/">
+                    <strong>Three.js 文档</strong>
+                    <span>3D 引擎官方手册</span>
+                  </button>
+                </div>
+                <div id="browser-home-local-list" class="browser-home-local-list"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 3: Rich File & Artifact Preview -->
           <div id="drawer-pane-preview" class="drawer-pane">
             <div id="drawer-rich-preview" class="drawer-preview-box hidden">
               <div class="drawer-preview-bar">
@@ -1135,6 +1277,66 @@
         </div>
       </div>
       <div id="session-preview-body" class="modal-rich-body"></div>
+    </div>
+  </div>
+
+  <!-- Native ContentDialog: Custom Local CLI Path Override -->
+  <div id="cli-path-modal" class="modal hidden">
+    <div class="dialog-box small-dialog">
+      <div class="dialog-head">
+        <div>
+          <h3 id="cli-path-title">自定义本机 CLI 路径</h3>
+          <div id="cli-path-sub" class="muted" style="font-size:11.5px;">用于指定非标准安装目录或多版本共存时的可执行文件</div>
+        </div>
+        <button id="cli-path-close" type="button" class="hdr-icon-btn">×</button>
+      </div>
+      <form id="cli-path-form">
+        <div class="dialog-body">
+          <div class="muted" style="font-size:12px;line-height:1.55;background:var(--chrome);border:1px solid var(--line);border-radius:8px;padding:8px 10px;">
+            <strong>用途说明：</strong>当某个 Agent CLI 未加入系统 PATH、装在自定义磁盘目录，或本机存在多个版本需要固定指定某一个 <code>.exe</code> / <code>.cmd</code> / <code>.js</code> 时使用；若自动检索已正常，保持默认即可。
+          </div>
+          <div class="field">
+            <span>当前生效路径</span>
+            <div id="cli-path-current" class="eco-path" style="margin:0;">--</div>
+          </div>
+          <label class="field">
+            <span>自定义可执行文件路径（留空则恢复自动检索）</span>
+            <div style="display:flex;gap:6px;">
+              <input id="cli-path-input" type="text" placeholder="例如：C:\Users\...\agy.exe 或 D:\tools\claude.cmd" style="flex:1;font-family:var(--mono);font-size:12px;" />
+              <button id="btn-cli-path-browse" type="button" class="btn-secondary" style="white-space:nowrap;">浏览文件…</button>
+            </div>
+          </label>
+        </div>
+        <div class="dialog-foot" style="justify-content:space-between;">
+          <button id="btn-cli-path-reset" type="button" class="btn-secondary">恢复自动检索</button>
+          <div style="display:flex;gap:8px;">
+            <button id="cli-path-cancel" type="button" class="btn-secondary">取消</button>
+            <button type="submit" class="btn-primary-flat">保存并立即复检</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Native ContentDialog: Rename Conversation -->
+  <div id="rename-room-modal" class="modal hidden">
+    <div class="dialog-box small-dialog">
+      <div class="dialog-head">
+        <h3>重命名会话</h3>
+        <button id="rename-room-close" type="button" class="hdr-icon-btn">×</button>
+      </div>
+      <form id="rename-room-form">
+        <div class="dialog-body">
+          <label class="field">
+            <span>新会话名称</span>
+            <input id="rename-room-input" type="text" placeholder="输入新的会话标题..." required />
+          </label>
+        </div>
+        <div class="dialog-foot">
+          <button id="rename-room-cancel" type="button" class="btn-secondary">取消</button>
+          <button type="submit" class="btn-primary-flat">保存名称</button>
+        </div>
+      </form>
     </div>
   </div>
 

@@ -3,6 +3,8 @@ const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
 const { spawn, execFileSync } = require('node:child_process');
+const { EmbeddedBrowserManager } = require('./browser-manager.cjs');
+const { captureScreenRegion, readClipboardImage } = require('./screen-snip.cjs');
 
 const GATEWAY_PORT = Number(process.env.GATEWAY_PORT || 18790);
 const GATEWAY_URL = `http://127.0.0.1:${GATEWAY_PORT}`;
@@ -15,8 +17,8 @@ const EXECUTABLE_EXTS = new Set([
 ]);
 
 const THEME_OVERLAY = {
-  light: { bg: '#f6f7f9', symbol: '#1f2937' },
-  dark: { bg: '#16191f', symbol: '#e5e7eb' },
+  light: { bg: '#f7f7f5', symbol: '#18181b' },
+  dark: { bg: '#0e0f12', symbol: '#e4e4e7' },
 };
 
 const gotLock = app.requestSingleInstanceLock();
@@ -30,6 +32,26 @@ let gatewayChild = null;
 let ownsGatewayProcess = false;
 let isShuttingDown = false;
 let gatewayRestartTimestamps = [];
+let browserManager = null;
+
+function getDefaultDataDir() {
+  const dir = app.isPackaged
+    ? path.win32.join(process.env.LOCALAPPDATA || app.getPath('userData'), 'AgentHubGateway', 'data')
+    : path.win32.join(getAppRoot(), 'data');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function ensureBrowserManager() {
+  if (!browserManager) {
+    browserManager = new EmbeddedBrowserManager({
+      getMainWindow: () => mainWindow,
+      getDataDir: getDefaultDataDir,
+      gatewayPort: GATEWAY_PORT,
+    });
+  }
+  return browserManager;
+}
 
 function getAppRoot() {
   return path.win32.resolve(__dirname, '..');
@@ -172,10 +194,7 @@ async function ensureGatewayRunning() {
   const entry = path.win32.join(rootDir, 'src', 'main.mjs');
   const nodeResolved = resolveNodeExecutable();
 
-  const defaultDataDir = app.isPackaged
-    ? path.win32.join(process.env.LOCALAPPDATA || app.getPath('userData'), 'AgentHubGateway', 'data')
-    : path.win32.join(rootDir, 'data');
-  fs.mkdirSync(defaultDataDir, { recursive: true });
+  const defaultDataDir = getDefaultDataDir();
 
   const fallbackProjectsRoot = path.win32.join(app.getPath('home'), 'AgentHubProjects');
   let defaultWorkspace = fallbackProjectsRoot;
@@ -207,6 +226,7 @@ async function ensureGatewayRunning() {
     GATEWAY_DATA_DIR: process.env.GATEWAY_DATA_DIR || defaultDataDir,
     AGENTHUB_PROJECTS_ROOT: process.env.AGENTHUB_PROJECTS_ROOT || projectsRoot,
     GATEWAY_DEFAULT_WORKSPACE: process.env.GATEWAY_DEFAULT_WORKSPACE || defaultWorkspace,
+    ...(browserManager ? browserManager.getBridgeEnv() : {}),
     ...(app.isPackaged ? { AGENTHUB_INSTALL_DIR: path.win32.dirname(process.execPath) } : {}),
   };
 
@@ -384,9 +404,34 @@ function createWindow() {
   });
 
   mainWindow.on('closed', () => {
+    if (browserManager) {
+      try { browserManager.dispose(); } catch { /* ignore */ }
+    }
     mainWindow = null;
   });
 }
+
+// Built-in Chromium Browser IPC Handlers
+ipcMain.handle('desktop:browser-get-state', async () => ensureBrowserManager().getState());
+ipcMain.handle('desktop:browser-new-tab', async (_event, url = 'about:blank') => {
+  const bm = ensureBrowserManager();
+  bm.createTab(url || 'about:blank', true);
+  return bm.getState();
+});
+ipcMain.handle('desktop:browser-close-tab', async (_event, tabId) => ensureBrowserManager().closeTab(tabId));
+ipcMain.handle('desktop:browser-switch-tab', async (_event, tabId) => ensureBrowserManager().switchTab(tabId));
+ipcMain.handle('desktop:browser-navigate', async (_event, opts) => ensureBrowserManager().navigate(opts || {}));
+ipcMain.handle('desktop:browser-back', async (_event, tabId) => ensureBrowserManager().goBack(tabId));
+ipcMain.handle('desktop:browser-forward', async (_event, tabId) => ensureBrowserManager().goForward(tabId));
+ipcMain.handle('desktop:browser-reload', async (_event, tabId) => ensureBrowserManager().reload(tabId));
+ipcMain.handle('desktop:browser-stop', async (_event, tabId) => ensureBrowserManager().stop(tabId));
+ipcMain.handle('desktop:browser-devtools', async (_event, tabId) => ensureBrowserManager().openDevTools(tabId));
+ipcMain.handle('desktop:browser-set-bounds', async (_event, rect) => ensureBrowserManager().setBounds(rect || {}));
+ipcMain.handle('desktop:browser-screenshot', async (_event, opts) => ensureBrowserManager().captureScreenshot(opts || {}));
+ipcMain.handle('desktop:browser-console', async (_event, opts) => ensureBrowserManager().getConsole(opts || {}));
+ipcMain.handle('desktop:capture-screen-region', async (_event, opts) => captureScreenRegion(mainWindow, opts || {}));
+ipcMain.handle('desktop:read-clipboard-image', async () => readClipboardImage());
+ipcMain.handle('desktop:browser-probe-local', async () => ensureBrowserManager().probeLocalServers());
 
 ipcMain.handle('desktop:pick-folder', async (_event, defaultPath) => {
   const res = await dialog.showOpenDialog(mainWindow, {
@@ -450,6 +495,23 @@ ipcMain.handle('desktop:pick-files', async (_event, defaultPath) => {
     try { size = fs.statSync(fp).size; } catch { /* ignore */ }
     return { path: fp, name: path.win32.basename(fp), size };
   });
+});
+
+ipcMain.handle('desktop:pick-cli-file', async (_event, defaultPath) => {
+  const initPath = defaultPath && fs.existsSync(defaultPath)
+    ? defaultPath
+    : (defaultPath && fs.existsSync(path.win32.dirname(defaultPath)) ? path.win32.dirname(defaultPath) : undefined);
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: '选择本机 Agent CLI 可执行文件 (.exe / .cmd / .bat / .js)',
+    defaultPath: initPath,
+    properties: ['openFile'],
+    filters: [
+      { name: '可执行文件与脚本', extensions: ['exe', 'cmd', 'bat', 'js', 'mjs', 'cjs'] },
+      { name: '所有文件', extensions: ['*'] },
+    ],
+  });
+  if (res.canceled || !res.filePaths?.length) return null;
+  return res.filePaths[0];
 });
 
 ipcMain.handle('desktop:open-path', async (_event, targetPath) => {
@@ -567,6 +629,7 @@ app.on('second-instance', () => {
 app.whenReady().then(async () => {
   createWindow();
   try {
+    await ensureBrowserManager().startBridgeServer();
     await ensureGatewayRunning();
     if (mainWindow && !mainWindow.isDestroyed()) {
       await mainWindow.loadURL(GATEWAY_URL);
@@ -579,11 +642,17 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   isShuttingDown = true;
+  if (browserManager) {
+    try { browserManager.dispose(); } catch { /* ignore */ }
+  }
   stopOwnedGateway();
 });
 
 app.on('window-all-closed', () => {
   isShuttingDown = true;
+  if (browserManager) {
+    try { browserManager.dispose(); } catch { /* ignore */ }
+  }
   stopOwnedGateway();
   app.quit();
 });

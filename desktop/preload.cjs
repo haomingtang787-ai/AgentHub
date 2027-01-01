@@ -6,6 +6,9 @@ contextBridge.exposeInMainWorld('agentHubDesktop', {
   pickFolder: (defaultPath) => ipcRenderer.invoke('desktop:pick-folder', defaultPath),
   pickFolders: (defaultPath) => ipcRenderer.invoke('desktop:pick-folders', defaultPath),
   pickFiles: (defaultPath) => ipcRenderer.invoke('desktop:pick-files', defaultPath),
+  pickCliFile: (defaultPath) => ipcRenderer.invoke('desktop:pick-cli-file', defaultPath),
+  captureScreenRegion: (opts) => ipcRenderer.invoke('desktop:capture-screen-region', opts),
+  readClipboardImage: () => ipcRenderer.invoke('desktop:read-clipboard-image'),
   inspectPaths: (paths) => ipcRenderer.invoke('desktop:inspect-paths', paths),
   getPathForFile: (file) => {
     try { return webUtils?.getPathForFile ? webUtils.getPathForFile(file) : (file?.path || ''); }
@@ -21,4 +24,30 @@ contextBridge.exposeInMainWorld('agentHubDesktop', {
   setLaunchAtLogin: (enabled) => ipcRenderer.invoke('desktop:set-launch-at-login', enabled),
   quitForUpdate: () => ipcRenderer.invoke('desktop:quit-for-update'),
   notify: (opts) => ipcRenderer.invoke('desktop:notify', opts),
+  browser: {
+    getState: () => ipcRenderer.invoke('desktop:browser-get-state'),
+    newTab: (url) => ipcRenderer.invoke('desktop:browser-new-tab', url),
+    closeTab: (tabId) => ipcRenderer.invoke('desktop:browser-close-tab', tabId),
+    switchTab: (tabId) => ipcRenderer.invoke('desktop:browser-switch-tab', tabId),
+    navigate: (opts) => ipcRenderer.invoke('desktop:browser-navigate', opts),
+    back: (tabId) => ipcRenderer.invoke('desktop:browser-back', tabId),
+    forward: (tabId) => ipcRenderer.invoke('desktop:browser-forward', tabId),
+    reload: (tabId) => ipcRenderer.invoke('desktop:browser-reload', tabId),
+    stop: (tabId) => ipcRenderer.invoke('desktop:browser-stop', tabId),
+    openDevTools: (tabId) => ipcRenderer.invoke('desktop:browser-devtools', tabId),
+    setBounds: (rect) => ipcRenderer.invoke('desktop:browser-set-bounds', rect),
+    screenshot: (opts) => ipcRenderer.invoke('desktop:browser-screenshot', opts),
+    getConsole: (opts) => ipcRenderer.invoke('desktop:browser-console', opts),
+    probeLocal: () => ipcRenderer.invoke('desktop:browser-probe-local'),
+    onState: (cb) => {
+      const fn = (_e, data) => cb(data);
+      ipcRenderer.on('desktop:browser-state', fn);
+      return () => ipcRenderer.removeListener('desktop:browser-state', fn);
+    },
+    onEvent: (cb) => {
+      const fn = (_e, data) => cb(data);
+      ipcRenderer.on('desktop:browser-event', fn);
+      return () => ipcRenderer.removeListener('desktop:browser-event', fn);
+    },
+  },
 });

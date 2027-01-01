@@ -350,20 +350,9 @@ export class WinCliAdapter {
     }
 
     if (protocol === 'dsh-cli') {
-      // Build an ephemeral Cordis patch overlay so headless DSH inherits the user's logged-in
-      // deepseek-account grant (when present), honors modelOverride, and mounts local_agent_gateway MCP!
-      const home = process.env.USERPROFILE || os.homedir();
-      const dshHome = process.env.DSH_HOME && fs.existsSync(process.env.DSH_HOME)
-        ? process.env.DSH_HOME
-        : path.win32.join(home, '.dsh');
-      const credPath = path.win32.join(dshHome, '.credentials.yaml');
-      let hasAccountGrant = false;
-      if (fs.existsSync(credPath)) {
-        try {
-          hasAccountGrant = /deepseek-account-platform\/default\s*:/.test(fs.readFileSync(credPath, 'utf8'));
-        } catch { /* ignore */ }
-      }
-      const dshProvider = hasAccountGrant && !process.env.DEEPSEEK_API_KEY ? 'deepseek-account' : 'deepseek-official';
+      // Headless DSH uses official deepseek-official API key provider (Desktop OAuth account
+      // login is restricted by DSH to the Electron desktop profile).
+      const dshProvider = 'deepseek-official';
       const dshModel = modelOverride || 'deepseek-flash';
       const stdioBridgePath = path.win32.join(this.config.workspace_root, 'src', 'mcp', 'mcp-stdio-server.mjs');
       const overlayFile = path.win32.join(stagingDir, 'dsh-overlay.yml');
@@ -1106,6 +1095,23 @@ export class WinCliAdapter {
         }
         if (name === 'gateway_manage_milestones') {
           return { status: '正在更新项目里程碑任务板...', step: '☑ 更新里程碑任务板', kind: 'mcp', detail: summarizeArgsDetail(inputObj, 400), touchedFile: null };
+        }
+        if (name === 'gateway_browser_open') {
+          const u = inputObj?.url ? String(inputObj.url).slice(0, 56) : '';
+          return { status: `正在内置浏览器打开 ${u || '页面'}...`, step: `🌐 打开网页 ${u}`, kind: 'mcp', detail: inputObj?.url || '', touchedFile: null };
+        }
+        if (name === 'gateway_browser_inspect') {
+          return { status: '正在读取内置浏览器页面结构与报错...', step: '🌐 检查内置浏览器页面', kind: 'mcp', detail: summarizeArgsDetail(inputObj, 300), touchedFile: null };
+        }
+        if (name === 'gateway_browser_screenshot') {
+          return { status: '正在截取内置浏览器画面...', step: '📸 内置浏览器截图', kind: 'mcp', detail: inputObj?.name || '', touchedFile: null };
+        }
+        if (name === 'gateway_browser_interact') {
+          const act = inputObj?.action || 'interact';
+          return { status: `正在操控内置浏览器 (${act})...`, step: `🖱 浏览器交互: ${act}`, kind: 'mcp', detail: summarizeArgsDetail(inputObj, 500), touchedFile: null };
+        }
+        if (name === 'gateway_browser_console') {
+          return { status: '正在读取浏览器控制台日志...', step: '⚠ 读取浏览器控制台日志', kind: 'mcp', detail: summarizeArgsDetail(inputObj, 300), touchedFile: null };
         }
         if (name === 'Skill') {
           const sk = inputObj?.skill || inputObj?.name || '';

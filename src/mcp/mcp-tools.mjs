@@ -164,6 +164,74 @@ export const MCP_TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    name: 'gateway_browser_open',
+    description: 'Open or navigate AgentHub built-in visible Chromium browser to any http/https URL (local dev server like http://localhost:5173 OR public web docs/sites). The user can watch live in the right workbench panel.',
+    inputSchema: {
+      type: 'object',
+      required: ['url'],
+      properties: {
+        url: { type: 'string', description: 'Target http:// or https:// URL (or localhost:port)' },
+        new_tab: { type: 'boolean', description: 'Open in a new browser tab instead of current tab' },
+        wait_ms: { type: 'integer', minimum: 100, maximum: 5000, description: 'Extra settle wait ms after load (default 350)' },
+      },
+    },
+  },
+  {
+    name: 'gateway_browser_inspect',
+    description: 'Inspect the active page inside AgentHub built-in browser: returns URL, title, viewport, canvas info, visible text excerpt, numbered interactive elements with CSS selectors, and recent Console errors.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        max_text_chars: { type: 'integer', minimum: 200, maximum: 16000 },
+        max_elements: { type: 'integer', minimum: 5, maximum: 100 },
+      },
+    },
+  },
+  {
+    name: 'gateway_browser_screenshot',
+    description: 'Capture a real PNG screenshot (including WebGL/Three.js canvas frames) of AgentHub built-in browser, save it as a SHA-256 Artifact & local PNG file for visual verification or milestone evidence.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Optional descriptive filename (e.g. m2-combat-check.png)' },
+      },
+    },
+  },
+  {
+    name: 'gateway_browser_interact',
+    description: 'Interact visibly with the active page inside AgentHub built-in browser: click (selector/text/x,y), type into inputs, press_key (Enter/Escape/Space/WASD), scroll, wait, or eval read-only JS expression.',
+    inputSchema: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        action: { type: 'string', enum: ['click', 'type', 'press_key', 'scroll', 'wait', 'eval'] },
+        selector: { type: 'string', description: 'CSS selector for click/type' },
+        text: { type: 'string', description: 'Visible text to click, or text to type' },
+        x: { type: 'number', description: 'Viewport X coordinate for point click' },
+        y: { type: 'number', description: 'Viewport Y coordinate for point click' },
+        key: { type: 'string', description: 'Key name for press_key (e.g. Enter, Escape, Space, w)' },
+        clear: { type: 'boolean', description: 'Clear existing input before typing' },
+        submit: { type: 'boolean', description: 'Press Enter after typing' },
+        delta_y: { type: 'number', description: 'Vertical scroll delta in pixels' },
+        to: { type: 'string', enum: ['top', 'bottom'] },
+        ms: { type: 'integer', minimum: 50, maximum: 10000, description: 'Milliseconds for wait action' },
+        expression: { type: 'string', description: 'JavaScript expression to evaluate in page context for eval action' },
+      },
+    },
+  },
+  {
+    name: 'gateway_browser_console',
+    description: 'Read (and optionally clear) Console logs and JavaScript runtime errors captured from AgentHub built-in browser.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        level: { type: 'string', enum: ['all', 'error', 'warn', 'log'] },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+        clear: { type: 'boolean' },
+      },
+    },
+  },
 ];
 
 function normalizeToolName(name) {
@@ -171,12 +239,13 @@ function normalizeToolName(name) {
 }
 
 export class McpToolHub {
-  constructor({ registryService, taskService, artifactStore, permissionService, eventBus, logger }) {
+  constructor({ registryService, taskService, artifactStore, permissionService, eventBus, browserBridgeService = null, logger }) {
     this.registryService = registryService;
     this.taskService = taskService;
     this.artifactStore = artifactStore;
     this.permissionService = permissionService;
     this.eventBus = eventBus;
+    this.browserBridgeService = browserBridgeService;
     this.logger = logger;
     // Active per-task scoped tokens: token -> { taskId, agentId, traceId, roomId, roundId, allowedTools, allowedReadPaths, deniedPaths, symlinkPolicy }
     this.activeSessions = new Map();
@@ -215,6 +284,11 @@ export class McpToolHub {
       allowedTools.add('gateway_set_team_roles');
       allowedTools.add('gateway_update_project_charter');
       allowedTools.add('gateway_manage_milestones');
+      allowedTools.add('gateway_browser_open');
+      allowedTools.add('gateway_browser_inspect');
+      allowedTools.add('gateway_browser_screenshot');
+      allowedTools.add('gateway_browser_interact');
+      allowedTools.add('gateway_browser_console');
     }
     const session = {
       token,
@@ -490,6 +564,82 @@ export class McpToolHub {
         items: Array.isArray(args.items) ? args.items : [],
         replace: Boolean(args.replace),
         summary: String(args.summary || '').trim(),
+      });
+    } else if (normName === 'gateway_browser_open') {
+      if (!this.browserBridgeService) throw new Error('Built-in browser bridge is not configured');
+      const targetUrl = String(args.url || '').trim();
+      if (!targetUrl) throw new Error('gateway_browser_open requires non-empty url');
+      this.permissionService.audit({
+        traceId: session.traceId,
+        taskId: session.taskId,
+        actorId: session.agentId,
+        action: 'browser.open',
+        resource: targetUrl.slice(0, 200),
+        decision: 'allow',
+        reason: 'Agent opened URL in visible built-in browser',
+      });
+      resultObj = await this.browserBridgeService.open({
+        url: targetUrl,
+        newTab: Boolean(args.new_tab),
+        waitMs: args.wait_ms,
+        agentId: session.agentId,
+      });
+    } else if (normName === 'gateway_browser_inspect') {
+      if (!this.browserBridgeService) throw new Error('Built-in browser bridge is not configured');
+      const raw = await this.browserBridgeService.inspect({
+        maxTextChars: args.max_text_chars,
+        maxElements: args.max_elements,
+        agentId: session.agentId,
+      });
+      if (raw?.text_excerpt) {
+        raw.text_excerpt = this.permissionService.redactText({
+          text: raw.text_excerpt,
+          traceId: session.traceId,
+          taskId: session.taskId,
+          actorId: session.agentId,
+        }).text;
+      }
+      resultObj = raw;
+    } else if (normName === 'gateway_browser_screenshot') {
+      if (!this.browserBridgeService) throw new Error('Built-in browser bridge is not configured');
+      resultObj = await this.browserBridgeService.screenshot({
+        taskId: session.taskId,
+        traceId: session.traceId,
+        producerAgentId: session.agentId,
+        name: args.name || '',
+      });
+    } else if (normName === 'gateway_browser_interact') {
+      if (!this.browserBridgeService) throw new Error('Built-in browser bridge is not configured');
+      this.permissionService.audit({
+        traceId: session.traceId,
+        taskId: session.taskId,
+        actorId: session.agentId,
+        action: `browser.${String(args.action || 'interact')}`,
+        resource: String(args.selector || args.text || args.key || args.expression || 'page').slice(0, 160),
+        decision: 'allow',
+        reason: 'Agent interacted with visible built-in browser',
+      });
+      resultObj = await this.browserBridgeService.interact({
+        action: args.action,
+        selector: args.selector,
+        text: args.text,
+        x: args.x,
+        y: args.y,
+        key: args.key,
+        clear: Boolean(args.clear),
+        submit: Boolean(args.submit),
+        deltaY: args.delta_y,
+        to: args.to,
+        ms: args.ms,
+        expression: args.expression,
+        agent_id: session.agentId,
+      });
+    } else if (normName === 'gateway_browser_console') {
+      if (!this.browserBridgeService) throw new Error('Built-in browser bridge is not configured');
+      resultObj = await this.browserBridgeService.getConsole({
+        level: args.level || 'all',
+        limit: args.limit || 50,
+        clear: Boolean(args.clear),
       });
     } else {
       throw new Error(`Unknown MCP tool: ${toolName}`);

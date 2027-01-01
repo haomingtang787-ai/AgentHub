@@ -44,6 +44,7 @@ export class GatewayHttpServer {
     appUpdateService = null,
     maintenanceService,
     workspaceService = null,
+    browserBridgeService = null,
     registryService,
     taskService,
     roomService,
@@ -69,6 +70,7 @@ export class GatewayHttpServer {
     this.appUpdateService = appUpdateService;
     this.maintenanceService = maintenanceService;
     this.workspaceService = workspaceService;
+    this.browserBridgeService = browserBridgeService;
     this.registryService = registryService;
     this.taskService = taskService;
     this.roomService = roomService;
@@ -832,6 +834,20 @@ export class GatewayHttpServer {
         return this.sendJson(res, 200, this.workspaceService.listWorkspaceFiles(ws, { query: q, limit }), req);
       }
 
+      if (req.method === 'GET' && pathname === '/api/browser/status') {
+        const st = this.browserBridgeService
+          ? await this.browserBridgeService.getStatus()
+          : { ok: true, available: false, reason: '未启用内置浏览器桥接' };
+        return this.sendJson(res, 200, st, req);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/browser/local-servers') {
+        const out = this.browserBridgeService
+          ? await this.browserBridgeService.probeLocalServers()
+          : { ok: true, servers: [] };
+        return this.sendJson(res, 200, out, req);
+      }
+
       if (req.method === 'GET' && pathname === '/api/workspace/file' && this.workspaceService) {
         const roomId = url.searchParams.get('room_id');
         const relPath = url.searchParams.get('path') || '';
@@ -1151,9 +1167,11 @@ export class GatewayHttpServer {
       const artifactReadMatch = pathname.match(/^\/api\/artifacts\/([^/]+)$/);
       if (req.method === 'GET' && artifactReadMatch) {
         const art = this.artifactStore.readArtifact(artifactReadMatch[1], { actorId: 'user' });
+        const isImg = String(art.metadata?.mime_type || '').toLowerCase().startsWith('image/');
         return this.sendJson(res, 200, {
           metadata: art.metadata,
-          content: art.text,
+          content: isImg ? '' : art.text,
+          data_url: isImg ? `data:${art.metadata.mime_type};base64,${art.buffer.toString('base64')}` : null,
         });
       }
 

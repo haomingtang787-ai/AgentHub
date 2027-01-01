@@ -69,8 +69,14 @@ const state = {
   events: [],
   lastRenderSig: '',
   pendingDeferredRender: false,
-  drawerPreview: { title: '', meta: '', content: '', absPath: '', artifact: null },
+  drawerPreview: { title: '', meta: '', content: '', absPath: '', artifact: null, dataUrl: null },
   drawerDiffPath: '',
+  browser: {
+    state: null,
+    localServers: [],
+    drawerWidth: Number(localStorage.getItem(`${LS_PREFIX}drawer_w`)) || 420,
+    wide: false,
+  },
   modalArtifact: null,
   modalContent: '',
   ac: { open: false, kind: null, startIdx: 0, items: [], selectedIdx: 0 },
@@ -119,13 +125,34 @@ function modelKey(id) {
   return 'user';
 }
 
+const UI_ICO = {
+  file: '<svg class="ui-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
+  folder: '<svg class="ui-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
+  image: '<svg class="ui-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>',
+  clip: '<svg class="ui-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>',
+  diff: '<svg class="ui-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="15"/><line x1="7" y1="10" x2="17" y2="10"/><line x1="7" y1="19" x2="17" y2="19"/></svg>',
+  reload: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>',
+  stopX: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+  appMark: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z"/><path d="M12 12L20 7.5"/><path d="M12 12V21"/><path d="M12 12L4 7.5"/></svg>',
+};
+
 function avatarGlyph(key) {
-  if (key === 'claude') return 'C';
-  if (key === 'codex') return 'X';
-  if (key === 'agy') return 'A';
-  if (key === 'copilot') return 'G';
-  if (key === 'dsh') return 'D';
-  return '我';
+  if (key === 'claude') {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 2.5v5.2M12 16.3v5.2M2.5 12h5.2M16.3 12h5.2M5.3 5.3l3.7 3.7M15 15l3.7 3.7M18.7 5.3L15 9M9 15l-3.7 3.7"/></svg>';
+  }
+  if (key === 'codex') {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2.5 20.2 7.25 20.2 16.75 12 21.5 3.8 16.75 3.8 7.25"/><polyline points="12 2.5 12 12 20.2 7.25"/><polyline points="3.8 16.75 12 12 12 21.5"/><circle cx="12" cy="12" r="2.1" fill="currentColor" stroke="none"/></svg>';
+  }
+  if (key === 'agy') {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2L4.6 19.6h3.9l1.6-3.7h3.8l1.6 3.7h3.9L12 3.2z"/><path d="M10.7 12.6h2.6"/></svg>';
+  }
+  if (key === 'copilot') {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7.5" width="18" height="9.5" rx="4.75"/><circle cx="9" cy="12.2" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="12.2" r="1.5" fill="currentColor" stroke="none"/><path d="M9 7.5V5.5a3 3 0 0 1 6 0v2"/></svg>';
+  }
+  if (key === 'dsh') {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 14.5c2.2-4.8 6-7.5 10.5-7.5 2.4 0 4.5.9 6.5 2.6-1.8 4.4-5.4 7.4-10.2 7.4-2.8 0-5-.8-6.8-2.5z"/><circle cx="14.5" cy="10.8" r="1.25" fill="currentColor" stroke="none"/></svg>';
+  }
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8.5" r="3.4"/><path d="M5.5 19.5c1.3-3.1 4-4.7 6.5-4.7s5.2 1.6 6.5 4.7"/></svg>';
 }
 
 function formatBytes(n) {
@@ -506,6 +533,7 @@ function switchView(viewName) {
     loadAppSettings().catch(() => {});
     loadSystemFonts().catch(() => {});
   }
+  scheduleBrowserBoundsSync();
 }
 
 function switchEcoTab(tabName) {
@@ -538,13 +566,33 @@ function switchDrawerTab(tabName) {
   document.querySelectorAll('.drawer-pane').forEach((p) => {
     p.classList.toggle('active', p.id === `drawer-pane-${tabName}`);
   });
+  $('drawer-body')?.classList.toggle('is-browser-active', tabName === 'browser');
   if (tabName === 'workspace') loadWorkspaceStatus().catch(() => {});
   if (tabName === 'dag' || tabName === 'preview') loadOpsData().catch(() => {});
+  if (tabName === 'browser') {
+    initBuiltInBrowser().catch(() => {});
+    probeBrowserLocalServers(true).catch(() => {});
+  }
+  scheduleBrowserBoundsSync();
+}
+
+function applyDrawerWidth(px, persist = true) {
+  const drawer = $('chat-drawer');
+  if (!drawer) return;
+  const wsWidth = $('view-chat')?.clientWidth || window.innerWidth;
+  const maxW = Math.max(340, Math.min(Math.round(wsWidth * 0.72), Math.max(340, wsWidth - 380)));
+  const clamped = Math.max(340, Math.min(maxW, Math.round(Number(px) || 420)));
+  drawer.style.width = `${clamped}px`;
+  state.browser.drawerWidth = clamped;
+  if (persist) localStorage.setItem(`${LS_PREFIX}drawer_w`, String(clamped));
+  $('btn-browser-wide')?.classList.toggle('active', clamped >= Math.round(wsWidth * 0.48));
+  scheduleBrowserBoundsSync();
 }
 
 function openRightDrawer(tab = null) {
   const drawer = $('chat-drawer');
   drawer.classList.remove('hidden');
+  applyDrawerWidth(state.browser.drawerWidth, false);
   $('btn-toggle-drawer')?.classList.add('active');
   if (tab) switchDrawerTab(tab);
   else switchDrawerTab(state.drawerTab);
@@ -555,7 +603,337 @@ function toggleRightDrawer(forceClose = false) {
   const btn = $('btn-toggle-drawer');
   const hidden = forceClose ? (drawer.classList.add('hidden'), true) : drawer.classList.toggle('hidden');
   btn?.classList.toggle('active', !hidden);
-  if (!hidden) switchDrawerTab(state.drawerTab);
+  if (!hidden) {
+    applyDrawerWidth(state.browser.drawerWidth, false);
+    switchDrawerTab(state.drawerTab);
+  }
+  scheduleBrowserBoundsSync();
+}
+
+/* ---------------- Built-In Chromium Browser Controller (Local Preview + Public Web + MCP) ---------------- */
+let browserInited = false;
+let browserBoundsRaf = null;
+
+function isOverlayBlockingBrowser() {
+  if (state.view !== 'chat') return true;
+  if ($('chat-drawer')?.classList.contains('hidden')) return true;
+  if (state.drawerTab !== 'browser') return true;
+  if (document.querySelector('.modal:not(.hidden)')) return true;
+  const pops = ['attach-popover', 'skill-popover', 'perm-popover', 'model-popover', 'inline-ac-popover'];
+  if (pops.some((id) => $(id) && !$(id).classList.contains('hidden'))) return true;
+  return false;
+}
+
+function syncEmbeddedBrowserBounds() {
+  browserBoundsRaf = null;
+  if (!isElectron || !window.agentHubDesktop?.browser?.setBounds) return;
+  const host = $('browser-viewport-host');
+  const activeTab = state.browser.state?.active_tab;
+  const hasRealPage = Boolean(activeTab && activeTab.url && activeTab.url !== 'about:blank');
+  const blocked = isOverlayBlockingBrowser();
+  $('browser-empty-home')?.classList.toggle('hidden', hasRealPage);
+
+  if (blocked || !hasRealPage || !host) {
+    window.agentHubDesktop.browser.setBounds({ x: 0, y: 0, width: 0, height: 0, visible: false }).catch(() => {});
+    return;
+  }
+  const rect = host.getBoundingClientRect();
+  window.agentHubDesktop.browser.setBounds({
+    x: rect.left,
+    y: rect.top,
+    width: rect.width,
+    height: rect.height,
+    visible: rect.width >= 40 && rect.height >= 40,
+  }).catch(() => {});
+}
+
+function scheduleBrowserBoundsSync() {
+  if (browserBoundsRaf) return;
+  browserBoundsRaf = requestAnimationFrame(syncEmbeddedBrowserBounds);
+}
+
+function renderBuiltInBrowserChrome() {
+  const st = state.browser.state;
+  const errBadge = $('drawer-browser-err-cnt');
+  if (errBadge) {
+    const totalErr = Number(st?.total_errors || 0);
+    errBadge.textContent = String(totalErr);
+    errBadge.classList.toggle('hidden', totalErr <= 0);
+  }
+
+  const strip = $('browser-tabs-strip');
+  if (strip) {
+    const tabs = st?.tabs || [];
+    if (tabs.length === 0) {
+      strip.innerHTML = '<div class="muted" style="font-size:11px;padding:3px 4px;">无打开标签页</div>';
+    } else {
+      strip.innerHTML = tabs.map((t) => `
+        <div class="btab-item ${t.tab_id === st.active_tab_id ? 'active' : ''}" data-btab-switch="${esc(t.tab_id)}" title="${esc(`${t.title}\n${t.url}`)}">
+          ${t.loading ? '<span class="spinner" style="width:9px;height:9px;border-width:1.5px;"></span>' : ''}
+          ${t.error_count > 0 ? `<span class="btab-err-dot" title="${t.error_count} 个控制台错误"></span>` : ''}
+          <span class="btab-title">${esc(t.title || '新标签页')}</span>
+          <button type="button" class="btab-close" data-btab-close="${esc(t.tab_id)}" title="关闭标签页">×</button>
+        </div>
+      `).join('');
+    }
+  }
+
+  const active = st?.active_tab || null;
+  if ($('btn-browser-back')) $('btn-browser-back').disabled = !active?.can_go_back;
+  if ($('btn-browser-fwd')) $('btn-browser-fwd').disabled = !active?.can_go_forward;
+  if ($('btn-browser-reload')) $('btn-browser-reload').innerHTML = active?.loading ? UI_ICO.stopX : UI_ICO.reload;
+
+  const urlInp = $('browser-url-input');
+  if (urlInp && document.activeElement !== urlInp) {
+    urlInp.value = active && active.url !== 'about:blank' ? active.url : '';
+  }
+
+  const errBtn = $('btn-browser-errors');
+  if (errBtn) {
+    const cnt = Number(active?.error_count || 0);
+    errBtn.textContent = `报错 ${cnt}`;
+    errBtn.classList.toggle('has-err', cnt > 0);
+  }
+
+  const agPill = $('browser-agent-pill');
+  if (agPill) {
+    if (st?.agent_banner) {
+      agPill.textContent = `@${st.agent_banner.agent_id} ${st.agent_banner.detail || '操控中'}`;
+      agPill.classList.remove('hidden');
+    } else {
+      agPill.classList.add('hidden');
+    }
+  }
+
+  scheduleBrowserBoundsSync();
+}
+
+function renderBrowserLocalPills() {
+  const servers = state.browser.localServers || [];
+  const pillsEl = $('browser-local-pills');
+  if (pillsEl) {
+    pillsEl.innerHTML = servers.slice(0, 4).map((s) => `
+      <button type="button" class="browser-chip local-srv" data-browser-go="${esc(s.url)}" title="${esc(s.title || s.url)}">:${s.port}</button>
+    `).join('');
+  }
+  const homeList = $('browser-home-local-list');
+  if (homeList) {
+    homeList.innerHTML = servers.length > 0
+      ? `<div class="muted" style="width:100%;font-size:11px;margin-top:4px;">已探测到运行中的本机服务：</div>` + servers.map((s) => `
+          <button type="button" class="browser-chip local-srv" data-browser-go="${esc(s.url)}">${esc(s.title || s.url)} (:${s.port})</button>
+        `).join('')
+      : '';
+  }
+}
+
+async function probeBrowserLocalServers(quiet = false) {
+  try {
+    let servers = [];
+    if (isElectron && window.agentHubDesktop?.browser?.probeLocal) {
+      servers = await window.agentHubDesktop.browser.probeLocal();
+    } else {
+      const res = await api('/api/browser/local-servers');
+      servers = res.servers || [];
+    }
+    state.browser.localServers = Array.isArray(servers) ? servers : [];
+    renderBrowserLocalPills();
+    if (!quiet) {
+      toast(state.browser.localServers.length > 0
+        ? `探测到 ${state.browser.localServers.length} 个本机运行中的开发服务`
+        : '暂未探测到本机常见开发端口（3000/4173/5173/8000/8080）');
+    }
+  } catch (err) {
+    if (!quiet) toast(`探测失败: ${err.message}`, 'err');
+  }
+}
+
+async function initBuiltInBrowser() {
+  if (!isElectron || !window.agentHubDesktop?.browser) {
+    const homeDesc = document.querySelector('#browser-empty-home .browser-home-desc');
+    if (homeDesc) homeDesc.textContent = '内置 Chromium 浏览器需通过 Windows 桌面版 AgentHub.exe 运行；当前为普通网页模式。';
+    return;
+  }
+  if (!browserInited) {
+    browserInited = true;
+    window.agentHubDesktop.browser.onState((nextState) => {
+      state.browser.state = nextState;
+      renderBuiltInBrowserChrome();
+    });
+    window.agentHubDesktop.browser.onEvent((ev) => {
+      if (ev?.type === 'agent-open') {
+        if (state.view !== 'chat') switchView('chat');
+        if (state.browser.drawerWidth < 540) {
+          applyDrawerWidth(Math.min(Math.round(window.innerWidth * 0.48), 680), false);
+        }
+        openRightDrawer('browser');
+      }
+    });
+    const host = $('browser-viewport-host');
+    if (host && typeof ResizeObserver === 'function') {
+      new ResizeObserver(() => scheduleBrowserBoundsSync()).observe(host);
+    }
+    window.addEventListener('resize', () => {
+      if (!$('chat-drawer')?.classList.contains('hidden')) {
+        applyDrawerWidth(state.browser.drawerWidth, false);
+      } else {
+        scheduleBrowserBoundsSync();
+      }
+    });
+    new MutationObserver(() => scheduleBrowserBoundsSync()).observe(document.body, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class'],
+    });
+  }
+  state.browser.state = await window.agentHubDesktop.browser.getState();
+  renderBuiltInBrowserChrome();
+}
+
+async function openBuiltInBrowser(url = null, { newTab = false } = {}) {
+  if (!isElectron || !window.agentHubDesktop?.browser) {
+    if (url) window.open(url, '_blank', 'noopener,noreferrer');
+    else toast('内置浏览器请在桌面版 AgentHub.exe 中使用');
+    return;
+  }
+  await initBuiltInBrowser();
+  if (state.view !== 'chat') switchView('chat');
+  if (state.browser.drawerWidth < 540) {
+    applyDrawerWidth(Math.min(Math.round(window.innerWidth * 0.48), 680), false);
+  }
+  openRightDrawer('browser');
+  if (url) {
+    try {
+      await window.agentHubDesktop.browser.navigate({ url, newTab });
+      state.browser.state = await window.agentHubDesktop.browser.getState();
+      renderBuiltInBrowserChrome();
+    } catch (err) {
+      toast(`打开页面失败: ${err.message}`, 'err');
+    }
+  }
+}
+
+async function attachPngDataUrlToChat(dataUrl, filename, width = null, height = null, sourceLabel = '截屏') {
+  if (!state.currentRoomId) {
+    toast('请先进入一个会话再附加截图', 'err');
+    return false;
+  }
+  const res = await api(`/api/rooms/${state.currentRoomId}/attachments`, {
+    method: 'POST',
+    body: JSON.stringify({
+      filename: filename || `screenshot-${Date.now()}.png`,
+      mime_type: 'image/png',
+      data_base64: dataUrl,
+    }),
+  });
+  const att = res.attachment;
+  att.previewUrl = dataUrl;
+  state.attachments.push(att);
+  renderComposerAttachments();
+  $('chat-input')?.focus();
+  const dims = width && height ? ` (${width}×${height})` : '';
+  toast(`已附加${sourceLabel}${dims}到对话框`);
+  return true;
+}
+
+async function captureScreenRegionToChat({ hideMainWindow = false } = {}) {
+  if (!state.currentRoomId) {
+    toast('请先进入一个会话再截屏', 'err');
+    return;
+  }
+  if (!isElectron || !window.agentHubDesktop?.captureScreenRegion) {
+    toast('当前为网页访问模式，请使用系统快捷键 Win+Shift+S 截图后直接按 Ctrl+V 粘贴');
+    return;
+  }
+  try {
+    const cap = await window.agentHubDesktop.captureScreenRegion({ hideMainWindow });
+    if (!cap || cap.canceled) return;
+    if (!cap.ok || !cap.png_base64) {
+      throw new Error(cap.error || '未能获取截屏图像');
+    }
+    await attachPngDataUrlToChat(
+      cap.png_base64,
+      `snip-${Date.now()}.png`,
+      cap.width,
+      cap.height,
+      hideMainWindow ? '屏幕区域截屏' : '区域截屏'
+    );
+  } catch (err) {
+    toast(`截屏失败: ${err.message}`, 'err');
+  }
+}
+
+async function pasteClipboardImageToChat() {
+  if (!state.currentRoomId) {
+    toast('请先进入一个会话再粘贴截图', 'err');
+    return;
+  }
+  if (isElectron && window.agentHubDesktop?.readClipboardImage) {
+    try {
+      const res = await window.agentHubDesktop.readClipboardImage();
+      if (!res?.ok || !res.png_base64) {
+        toast(res?.error || '剪贴板中当前没有图片（可先用 Win+Shift+S 截图）', 'err');
+        return;
+      }
+      await attachPngDataUrlToChat(res.png_base64, `clipboard-${Date.now()}.png`, res.width, res.height, '剪贴板图片');
+      return;
+    } catch (err) {
+      toast(`读取剪贴板失败: ${err.message}`, 'err');
+      return;
+    }
+  }
+  toast('请直接在输入框内按 Ctrl+V 粘贴剪贴板图片');
+}
+
+async function captureBuiltInBrowserToChat() {
+  if (!isElectron || !window.agentHubDesktop?.browser || !state.currentRoomId) {
+    toast('请先打开桌面版内置浏览器并进入一个会话', 'err');
+    return;
+  }
+  if (!state.browser.state?.active_tab || state.browser.state.active_tab.url === 'about:blank') {
+    toast('请先在内置浏览器中打开一个页面再截图', 'err');
+    return;
+  }
+  try {
+    const cap = await window.agentHubDesktop.browser.screenshot({});
+    if (!cap?.png_base64) throw new Error('未能获取页面图像');
+    const safeHost = (() => {
+      try { return new URL(cap.url).hostname.replace(/[^a-zA-Z0-9.-]/g, '_'); } catch { return 'page'; }
+    })();
+    await attachPngDataUrlToChat(
+      cap.png_base64,
+      `browser-${safeHost}-${Date.now()}.png`,
+      cap.width,
+      cap.height,
+      '内置浏览器画面'
+    );
+  } catch (err) {
+    toast(`截图失败: ${err.message}`, 'err');
+  }
+}
+
+async function pasteBrowserErrorsToChat() {
+  if (!isElectron || !window.agentHubDesktop?.browser) return;
+  try {
+    const res = await window.agentHubDesktop.browser.getConsole({ level: 'error', limit: 20 });
+    const errs = res?.entries || [];
+    if (errs.length === 0) {
+      toast('当前标签页暂未捕获到 Console 报错');
+      return;
+    }
+    const lines = errs.map((e) => `[${(e.ts || '').slice(11, 19)}] ${e.text}${e.source ? ` (${e.source}:${e.line})` : ''}`);
+    const block = `我在内置浏览器预览 \`${res.url || ''}\` 时捕获到 ${errs.length} 条控制台报错，请帮我定位并修复：\n\`\`\`text\n${lines.join('\n')}\n\`\`\`\n`;
+    const inp = $('chat-input');
+    if (inp) {
+      inp.value = inp.value.trim() ? `${inp.value.trim()}\n\n${block}` : block;
+      saveCurrentDraft();
+      syncMentionToolbar();
+      autoResizeInput();
+      inp.focus();
+    }
+    toast(`已将 ${errs.length} 条控制台报错填入输入框`);
+  } catch (err) {
+    toast(`读取报错失败: ${err.message}`, 'err');
+  }
 }
 
 /* ---------------- Health, Discovery & Live Workspace Intelligence ---------------- */
@@ -682,7 +1060,9 @@ function renderDrawerRichPreview(lang = 'text') {
   $('btn-prev-patch').classList.toggle('hidden', !isPatch);
 
   const box = $('drawer-prev-content');
-  if (lang === 'markdown' || p.title.endsWith('.md')) {
+  if (p.dataUrl) {
+    box.innerHTML = `<img class="preview-img" src="${esc(p.dataUrl)}" alt="${esc(p.title)}"/>`;
+  } else if (lang === 'markdown' || p.title.endsWith('.md')) {
     box.innerHTML = `<div class="agent-prose" style="font-size:13px;">${renderRichText(p.content)}</div>`;
   } else {
     const hl = highlightCode(p.content, isPatch ? 'diff' : lang);
@@ -840,20 +1220,67 @@ async function selectRoom(roomId) {
   loadWorkspaceStatus().catch(() => {});
 }
 
-async function promptRenameRoom(roomId) {
+let pendingRenameRoomId = null;
+
+function promptRenameRoom(roomId) {
   const target = state.rooms.find((r) => r.room_id === roomId) || state.room;
   if (!target) return;
-  const next = window.prompt('重命名会话：', target.title);
-  if (!next || !next.trim() || next.trim() === target.title) return;
+  pendingRenameRoomId = roomId;
+  const inp = $('rename-room-input');
+  if (inp) {
+    inp.value = target.title || '';
+  }
+  $('rename-room-modal')?.classList.remove('hidden');
+  setTimeout(() => { inp?.focus(); inp?.select(); }, 20);
+}
+
+let pendingCliPathAgentId = null;
+
+function openCliPathModal(agentId) {
+  const disc = state.discovery;
+  const a = disc?.agents?.[agentId];
+  const overridePath = disc?.cli_overrides?.[agentId] || '';
+  const activePath = overridePath || a?.resolved_entry_path || a?.resolved_command || a?.resolved_executable || '';
+  pendingCliPathAgentId = agentId;
+  $('cli-path-title').textContent = `自定义 @${agentId} 本机 CLI 路径`;
+  $('cli-path-sub').textContent = overridePath
+    ? '当前已启用自定义路径覆盖，保存后立即重新验证版本与可用性'
+    : '当前使用自动检索路径；仅在非标准安装目录或多版本共存时需要手动指定';
+  $('cli-path-current').textContent = activePath || '未检测到可执行文件';
+  $('cli-path-current').title = activePath || '';
+  const inp = $('cli-path-input');
+  if (inp) inp.value = overridePath || activePath || '';
+  $('cli-path-modal')?.classList.remove('hidden');
+  setTimeout(() => { inp?.focus(); inp?.select(); }, 20);
+}
+
+async function submitCliPathOverride(agentId, nextPath) {
+  if (!agentId) return;
+  const trimmed = String(nextPath || '').trim();
   try {
-    await api(`/api/rooms/${roomId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ title: next.trim() }),
+    const res = await api('/api/discovery/cli-overrides', {
+      method: 'PUT',
+      body: JSON.stringify({ overrides: { [agentId]: trimmed } }),
     });
-    toast('已重命名会话');
+    state.discovery = res.discovery;
+    state.extensions = res.discovery?.extensions || {};
+    $('cli-path-modal')?.classList.add('hidden');
+    await loadHealthAndDiscovery(false);
     await loadRooms();
+    renderEcologyView();
+    const probe = res.discovery?.agents?.[agentId];
+    if (trimmed) {
+      toast(
+        probe?.available
+          ? `已绑定 @${agentId} 自定义路径并验证可用${probe.detected_version ? ` (v${probe.detected_version})` : ''}`
+          : `已保存路径，但探测未通过：${probe?.probe_detail || '请检查该路径是否可执行'}`,
+        probe?.available ? 'ok' : 'err'
+      );
+    } else {
+      toast(`已恢复 @${agentId} 自动检索`);
+    }
   } catch (err) {
-    toast(`重命名失败: ${err.message}`, 'err');
+    toast(`更新路径失败: ${err.message}`, 'err');
   }
 }
 
@@ -1189,6 +1616,7 @@ async function setRoomPermissionMode(mode) {
 }
 
 function closeAllComposerPopovers() {
+  $('attach-popover')?.classList.add('hidden');
   $('skill-popover')?.classList.add('hidden');
   $('perm-popover')?.classList.add('hidden');
   $('model-popover')?.classList.add('hidden');
@@ -1342,10 +1770,10 @@ function renderMessageArtifactsHtml(m) {
   if (realArts.length === 0) return '';
   return `<div class="art-row">${realArts.map((a) => {
     if (a.role === 'workspace_file' && a.path) {
-      return `<button type="button" class="art-btn file-chip" title="${esc(a.path)}" data-open-file="${esc(a.path)}">📄 ${esc(a.name)}</button>`;
+      return `<button type="button" class="art-btn file-chip" title="${esc(a.path)}" data-open-file="${esc(a.path)}">${UI_ICO.file}<span>${esc(a.name)}</span></button>`;
     }
     const isPatch = a.role === 'code_patch' || String(a.name || '').endsWith('.diff');
-    return `<button type="button" class="art-btn ${isPatch ? 'patch-chip' : ''}" data-open-artifact="${esc(a.artifact_id)}">${isPatch ? '±' : '📎'} ${esc(a.name || a.artifact_id)}</button>`;
+    return `<button type="button" class="art-btn ${isPatch ? 'patch-chip' : ''}" data-open-artifact="${esc(a.artifact_id)}">${isPatch ? UI_ICO.diff : UI_ICO.clip}<span>${esc(a.name || a.artifact_id)}</span></button>`;
   }).join('')}</div>`;
 }
 
@@ -1387,7 +1815,7 @@ function renderTurnFooterHtml(m) {
   const outTok = Number(u?.output_tokens || 0) + Number(u?.thinking_tokens || 0);
   const tps = u?.tok_per_sec
     || (m.duration_ms > 200 && outTok > 0 ? Number((outTok / (m.duration_ms / 1000)).toFixed(1)) : null);
-  if (tps) parts.push(`<span class="foot-speed">⚡ ${tps} tok/s</span>`);
+  if (tps) parts.push(`<span class="foot-speed">${tps} tok/s</span>`);
   if (u?.ttft_ms) parts.push(`<span>首字 ${(u.ttft_ms / 1000).toFixed(2)}s</span>`);
 
   // Tokens + Cache read + Cache hit rate
@@ -1653,7 +2081,7 @@ function syncComposerDirectMode() {
     if (roomDm) {
       const mk = modelKey(roomDm);
       hdrPill.className = `hdr-direct-pill dm-${mk}`;
-      hdrPill.textContent = `🔒 私聊 @${roomDm} · 可跨端传话`;
+      hdrPill.textContent = `私聊 @${roomDm} · 可跨端传话`;
     } else {
       hdrPill.className = 'hdr-direct-pill hidden';
     }
@@ -1806,7 +2234,7 @@ function buildLiveTraceBodyHtml(t) {
   if (t.thinking_preview) {
     blocks.push(`
       <div class="act-thinking">
-        <div class="act-thinking-head">💭 实时思考过程</div>
+        <div class="act-thinking-head">思考过程</div>
         <div class="act-thinking-text">${esc(t.thinking_preview)}</div>
       </div>
     `);
@@ -2050,7 +2478,7 @@ function renderFocusedAgentMessages(el, timeline, container, nearBottom) {
       shownAny = true;
       const atts = m.trace_meta?.attachments || [];
       const attsHtml = atts.length > 0
-        ? `<div class="user-attach-row">${atts.map((a) => `<span class="user-attach-chip" data-open-file="${esc(a.path)}" title="${esc(a.path)}">${a.kind === 'folder' ? '📁' : a.kind === 'image' ? '🖼' : '📄'} ${esc(a.name)}</span>`).join('')}</div>`
+        ? `<div class="user-attach-row">${atts.map((a) => `<span class="user-attach-chip" data-open-file="${esc(a.path)}" title="${esc(a.path)}">${a.kind === 'folder' ? UI_ICO.folder : a.kind === 'image' ? UI_ICO.image : UI_ICO.file}<span>${esc(a.name)}</span></span>`).join('')}</div>`
         : '';
       blocks.push(`
         <div class="turn-user-wrap" data-msg-id="${esc(m.room_msg_id)}">
@@ -2179,16 +2607,9 @@ function renderMessages() {
     container?.classList.remove('wide-compare');
     el.innerHTML = `
       <div class="empty-hero">
-        <div class="hero-icon">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-            <path d="M12 2.5L20.2 7.25V16.75L12 21.5L3.8 16.75V7.25L12 2.5Z" stroke="currentColor" stroke-width="1.8" fill="var(--brand-soft)"/>
-            <circle cx="12" cy="8.5" r="2" fill="#d97706"/>
-            <circle cx="8.5" cy="14.5" r="2" fill="#059669"/>
-            <circle cx="15.5" cy="14.5" r="2" fill="#7c3aed"/>
-          </svg>
-        </div>
+        <div class="hero-icon">${UI_ICO.appMark}</div>
         <h2>今天想一起做什么？</h2>
-        <p>本机 Claude、Codex、Agy 及其原生 Skills / 插件已就绪。支持贴图、<code>@文件</code>、多 Agent 并行方案对比，以及工作区 Git Diff 实时审阅。</p>
+        <p>本机 Claude、Codex、Agy 及原生 Skills 与插件已就绪。支持区域截屏、<code>@文件</code>、多 Agent 并行方案对比、工作区 Git Diff 与内置浏览器协同。</p>
         <div class="hero-cards">
           <div class="hero-card" data-hero-prompt="@claude @codex @agy 我想做一个轻量桌面客户端，请各位先给出大致方案和核心架构思路。">
             <div class="hero-card-title">并行方案对比</div>
@@ -2199,8 +2620,8 @@ function renderMessages() {
             <div class="hero-card-desc">主控分析并按需拉起 @codex 做边界审查与安全补丁。</div>
           </div>
           <div class="hero-card" data-hero-view="ecology">
-            <div class="hero-card-title">本机 Skills 与插件</div>
-            <div class="hero-card-desc">查看已自动检索的全部本机原生技能、插件与 MCP 服务。</div>
+            <div class="hero-card-title">本机生态与工具</div>
+            <div class="hero-card-desc">查看已自动检索的全部本机原生技能、插件、MCP 与定价。</div>
           </div>
         </div>
       </div>
@@ -2300,7 +2721,7 @@ function renderMessages() {
     } else if (m.sender_type === 'user') {
       const atts = m.trace_meta?.attachments || [];
       const attsHtml = atts.length > 0
-        ? `<div class="user-attach-row">${atts.map((a) => `<span class="user-attach-chip" data-open-file="${esc(a.path)}" title="${esc(a.path)}">${a.kind === 'folder' ? '📁' : a.kind === 'image' ? '🖼' : '📄'} ${esc(a.name)}</span>`).join('')}</div>`
+        ? `<div class="user-attach-row">${atts.map((a) => `<span class="user-attach-chip" data-open-file="${esc(a.path)}" title="${esc(a.path)}">${a.kind === 'folder' ? UI_ICO.folder : a.kind === 'image' ? UI_ICO.image : UI_ICO.file}<span>${esc(a.name)}</span></span>`).join('')}</div>`
         : '';
       blocks.push(`
         <div class="turn-user-wrap" data-msg-id="${esc(m.room_msg_id)}">
@@ -2366,7 +2787,7 @@ function formatLiveStatusLine(turn) {
   const bits = [
     turn.status_text || '正在思考...',
     formatElapsed(turn.started_ms),
-    turn.live_tok_per_sec ? `⚡ ${turn.live_tok_per_sec} tok/s` : '',
+    turn.live_tok_per_sec ? `${turn.live_tok_per_sec} tok/s` : '',
     turn.ttft_ms ? `首字 ${(turn.ttft_ms / 1000).toFixed(1)}s` : '',
     turn.provider_name ? `${turn.provider_name}${turn.actual_model ? ` · ${turn.actual_model}` : ''}` : '',
   ].filter(Boolean);
@@ -2487,7 +2908,7 @@ function renderComposerAttachments() {
   strip.innerHTML = state.attachments
     .map((a, idx) => `
       <div class="att-chip" title="${esc(a.path)}">
-        ${a.previewUrl ? `<img src="${esc(a.previewUrl)}" alt=""/>` : `<span>${a.kind === 'folder' ? '📁' : a.kind === 'image' ? '🖼' : '📄'}</span>`}
+        ${a.previewUrl ? `<img src="${esc(a.previewUrl)}" alt=""/>` : (a.kind === 'folder' ? UI_ICO.folder : a.kind === 'image' ? UI_ICO.image : UI_ICO.file)}
         <span>${esc(a.name)}${a.kind === 'folder' ? '/' : ''}</span>
         <button type="button" class="att-del" data-remove-att="${idx}" title="移除引用">×</button>
       </div>
@@ -2609,7 +3030,7 @@ function handleComposerInlineAc() {
       const isDir = f.kind === 'folder';
       return {
         kind: isDir ? 'folder' : 'file',
-        label: isDir ? `📁 ${f.name}/` : `📄 ${f.name}`,
+        label: isDir ? `${f.name}/` : f.name,
         sub: f.path,
         insert: `\`${f.path}\` `,
         absPath: f.abs_path,
@@ -2671,6 +3092,7 @@ function buildCommandPaletteItems(query) {
     { id: 'new_room', label: '新建独立快捷对话', hint: 'Ctrl+N', run: () => openNewRoomModal() },
     { id: 'assign_roles', label: '分配成员角色与顺位', hint: '团队分工', run: () => openRolesModal() },
     { id: 'toggle_drawer', label: '切换右侧工作区与工件台', hint: 'Ctrl+\\', run: () => toggleRightDrawer(false) },
+    { id: 'open_browser', label: '打开内置浏览器（公网浏览 / 本地预览 / MCP 验收）', hint: '浏览器', run: () => openBuiltInBrowser() },
     { id: 'open_diff', label: '查看工作区 Git 变更 Diff', hint: '工作区', run: () => openRightDrawer('workspace') },
     { id: 'theme_light', label: '切换外观：浅色模式', hint: '主题', run: () => applyTheme('light') },
     { id: 'theme_dark', label: '切换外观：深色模式', hint: '主题', run: () => applyTheme('dark') },
@@ -2786,7 +3208,8 @@ async function openArtifact(artifactId) {
     state.drawerPreview = {
       title: data.metadata.name,
       meta: `@${data.metadata.producer_agent_id} · SHA-256 ${data.metadata.sha256.slice(0, 16)}... · ${formatBytes(data.metadata.byte_size)}`,
-      content: data.content,
+      content: data.content || '',
+      dataUrl: data.data_url || null,
       absPath: '',
       artifact: data.metadata,
     };
@@ -2795,13 +3218,15 @@ async function openArtifact(artifactId) {
       renderDrawerRichPreview(data.metadata.name.endsWith('.diff') ? 'diff' : 'markdown');
     } else {
       state.modalArtifact = data.metadata;
-      state.modalContent = data.content;
+      state.modalContent = data.content || '';
       $('modal-title').textContent = data.metadata.name;
       $('modal-meta').textContent = state.drawerPreview.meta;
       const isPatch = data.metadata.kind === 'code_patch' || data.metadata.name.endsWith('.diff');
-      $('modal-body').innerHTML = isPatch
-        ? `<pre class="drawer-code-pre" style="max-height:none;"><code>${highlightCode(data.content, 'diff')}</code></pre>`
-        : `<div class="agent-prose">${renderRichText(data.content)}</div>`;
+      $('modal-body').innerHTML = data.data_url
+        ? `<img class="preview-img" src="${esc(data.data_url)}" alt="${esc(data.metadata.name)}"/>`
+        : isPatch
+          ? `<pre class="drawer-code-pre" style="max-height:none;"><code>${highlightCode(data.content, 'diff')}</code></pre>`
+          : `<div class="agent-prose">${renderRichText(data.content)}</div>`;
       $('modal-apply-patch').classList.toggle('hidden', !isPatch);
       $('artifact-modal').classList.remove('hidden');
     }
@@ -3293,7 +3718,12 @@ async function runCliUpdate(agentId) {
       state.discovery = res.discovery;
       state.extensions = res.discovery.extensions || {};
     }
-    toast(`@${agentId} 更新完成 (${(res.duration_ms / 1000).toFixed(1)}s)`);
+    const verSuffix = res.detected_version ? ` (v${res.detected_version})` : '';
+    if (res.already_latest) {
+      toast(`@${agentId} 已是最新版本${verSuffix}`);
+    } else {
+      toast(`@${agentId} 更新完成${verSuffix} (${(res.duration_ms / 1000).toFixed(1)}s)`);
+    }
     await loadHealthAndDiscovery(false);
     await checkCliUpdatesNow();
   } catch (err) {
@@ -3480,9 +3910,13 @@ function renderEcologyView() {
       const isUpdating = state.cliUpdatingId === id;
       const mk = modelKey(id);
       const ok = Boolean(a?.available);
-      const binLabel = a?.resolved_command
+      const runtimeCmdLabel = a?.resolved_command
         ? `${a.resolved_command}${a.resolved_args?.length ? ` ${a.resolved_args.join(' ')}` : ''}`
         : (a?.probe_detail || '未在本机 PATH / 包管理器 / 默认目录检测到该 CLI');
+      const binLabel = a?.resolved_entry_path || runtimeCmdLabel;
+      const binTooltip = a?.resolved_entry_path
+        ? `CLI 入口: ${a.resolved_entry_path}\n直连运行（免 cmd.exe 转义）: ${runtimeCmdLabel}`
+        : runtimeCmdLabel;
       const pr = prov?.pricing;
       const tier = prov?.time_tier;
       const priceSrcTag = pr?.source === 'agenthub-builtin' ? '独立内置'
@@ -3503,7 +3937,11 @@ function renderEcologyView() {
                   ? `<span class="muted">${esc(upd.note)}</span>`
                   : '')
         : '';
-      const showUpdateBtn = ok && upd && upd.can_auto_update && (upd.has_update || id === 'agy');
+      const showPrimaryUpdateBtn = ok && upd && upd.can_auto_update && (upd.has_update || (id === 'agy' && !upd.latest_version));
+      const updateBtnLabel = isUpdating
+        ? '更新中...'
+        : (upd?.has_update ? '立即更新' : '检查并更新');
+      const showAgyRecheckLink = ok && id === 'agy' && upd && upd.can_auto_update && Boolean(upd.latest_version) && !upd.has_update;
       const balInfo = state.accountBalances?.by_agent?.[id];
       let ecoBalHtml = '';
       if (id === 'agy' && balInfo?.ok && balInfo.summary) {
@@ -3533,8 +3971,16 @@ function renderEcologyView() {
         const lifeTxt = Number.isFinite(balInfo.lifetime_cost) ? ` · 累计 ¥${Number(balInfo.lifetime_cost).toFixed(1)}` : '';
         ecoBalHtml = `<div style="margin-top:2px;"><span class="eco-bal-pill ${cls}">账户余额 ${sym}${Number(balInfo.total_balance).toFixed(2)}${lifeTxt}</span></div>`;
       }
+      const isVerUnavailable = Boolean(a?.installed && !ok && a?.status_badge === '版本不可用');
+      const statusPillCls = ok ? 'healthy' : (isVerUnavailable ? 'input-required' : 'unhealthy');
+      const statusPillText = ok
+        ? `可用 · ${a.probe_ms}ms`
+        : (isVerUnavailable ? '版本不可用' : '未安装');
+      const unavailableBannerHtml = isVerUnavailable
+        ? `<div class="eco-unavail-note">${esc(a.unavailable_reason || '当前版本暂不可用，请等待 dsh 官方更新')}</div>`
+        : '';
       return `
-        <div class="eco-agent-card">
+        <div class="eco-agent-card ${isVerUnavailable ? 'is-muted-card' : ''}">
           <div class="eco-agent-top">
             <div class="eco-agent-id">
               <div class="mini-avatar av-${mk}">${avatarGlyph(mk)}</div>
@@ -3543,9 +3989,10 @@ function renderEcologyView() {
                 <div class="muted">${a?.detected_version ? `v${esc(a.detected_version)}` : '未检测'} · 命中: ${esc(a?.resolved_from || 'not-found')}</div>
               </div>
             </div>
-            <span class="pill ${ok ? 'healthy' : 'unhealthy'}">${ok ? `可用 (${a.probe_ms}ms)` : '未安装'}</span>
+            <span class="pill ${statusPillCls}">${esc(statusPillText)}</span>
           </div>
-          ${updBadgeHtml ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">${updBadgeHtml}${showUpdateBtn ? `<button type="button" class="btn-secondary" style="height:22px;padding:0 8px;font-size:11px;" ${isUpdating ? 'disabled' : ''} data-update-cli="${esc(id)}">${isUpdating ? '更新中...' : '立即更新'}</button>` : ''}</div>` : ''}
+          ${unavailableBannerHtml}
+          ${updBadgeHtml ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">${updBadgeHtml}${showPrimaryUpdateBtn ? `<button type="button" class="btn-secondary" style="height:22px;padding:0 8px;font-size:11px;" ${isUpdating ? 'disabled' : ''} data-update-cli="${esc(id)}">${updateBtnLabel}</button>` : (showAgyRecheckLink ? `<button type="button" class="link-btn" ${isUpdating ? 'disabled' : ''} data-update-cli="${esc(id)}" title="再次运行 agy update 复查最新发行版">${isUpdating ? '检查中...' : '复查'}</button>` : '')}</div>` : ''}
           ${prov ? `
             <div class="eco-provider-box">
               <div class="eco-provider-top">
@@ -3557,11 +4004,11 @@ function renderEcologyView() {
               ${ecoBalHtml}
             </div>
           ` : ''}
-          <div class="eco-path" title="${esc(binLabel)}">${esc(binLabel)}</div>
+          <div class="eco-path" title="${esc(binTooltip)}">${esc(binLabel)}</div>
           <div class="eco-meta-row">
             <span>${ext.skills.length} Skills · ${ext.plugins.length} 插件 · ${ext.mcp_servers.length} MCP</span>
             <div style="display:flex;gap:8px;">
-              <button type="button" class="link-btn" data-set-cli-path="${esc(id)}">自定义路径</button>
+              <button type="button" class="link-btn" data-set-cli-path="${esc(id)}" title="当 CLI 装在非标准目录或多版本共存时，手动指定可执行文件路径">${disc.cli_overrides?.[id] ? '自定义路径(已设)' : '自定义路径'}</button>
               ${ok ? `<button type="button" class="link-btn" data-go-chat="@${esc(id)} ">去群聊呼叫</button>` : ''}
             </div>
           </div>
@@ -3575,18 +4022,24 @@ function renderEcologyView() {
         <div class="other-tools-panel" style="grid-column:1 / -1;">
           <div class="row-between" style="flex-wrap:wrap;gap:6px;">
             <div>
-              <strong style="font-size:12.5px;">本机扫描到的其他 AI 工具 / CLI（${others.length}）</strong>
-              <span class="muted" style="margin-left:8px;">已自动检索 Windows PATH、用户目录与已安装程序（仅展示，不干扰群聊团队）</span>
+              <strong style="font-size:12.5px;">本机已安装的其他 AI 工具 / CLI（${others.length}）</strong>
+              <span class="muted" style="margin-left:8px;">已校验真实可执行程序或扩展（自动过滤卸载残留的空壳目录；点击可在资源管理器中定位）</span>
             </div>
-            <span class="pill">全量本地检测</span>
+            <span class="pill">真实可执行校验</span>
           </div>
           <div class="other-tools-grid">
             ${others.map((t) => {
-              const tip = [t.cli_path && `CLI: ${t.cli_path}`, t.config_dir && `配置: ${t.config_dir}`, t.app_dir && `程序: ${t.app_dir}`].filter(Boolean).join('\n');
+              const tip = [
+                t.version && `版本: v${t.version}`,
+                t.cli_path && `CLI: ${t.cli_path}`,
+                t.app_exe && `主程序: ${t.app_exe}`,
+                t.ext_dir && `扩展目录: ${t.ext_dir}`,
+              ].filter(Boolean).join('\n');
+              const revealTarget = t.app_exe || t.cli_path || t.ext_dir || '';
               return `
-                <div class="other-tool-chip" title="${esc(tip)}">
-                  <strong>${esc(t.name)}</strong>
-                  <span class="tool-badge">${t.has_cli ? 'CLI 可用' : esc(t.kind)}</span>
+                <div class="other-tool-chip" ${revealTarget ? `data-reveal-tool-path="${esc(revealTarget)}" style="cursor:pointer;"` : ''} title="${esc(tip)}">
+                  <strong>${esc(t.name)}${t.version ? ` <span class="muted" style="font-weight:400;font-size:10.5px;">v${esc(t.version)}</span>` : ''}</strong>
+                  <span class="tool-badge">${esc(t.status_label || (t.has_cli ? 'CLI 可用' : t.kind))}</span>
                 </div>
               `;
             }).join('')}
@@ -4137,7 +4590,7 @@ function renderOpsStats() {
         </div>
         <div class="stat-card">
           <div class="muted">AgentHub 群聊速率 / 互调</div>
-          <div class="stat-val" style="color:var(--ok);">${ut.avg_tok_per_sec ? `⚡ ${ut.avg_tok_per_sec} tok/s` : '—'}</div>
+          <div class="stat-val" style="color:var(--ok);">${ut.avg_tok_per_sec ? `${ut.avg_tok_per_sec} tok/s` : '—'}</div>
           <div class="muted" style="font-size:11px;margin-top:4px;">互调 ${statsData.total_handoffs || 0} 次 · 降级 ${statsData.total_failovers || 0} 次</div>
         </div>
       </div>
@@ -4245,7 +4698,7 @@ function renderOpsStats() {
           </div>
           <div class="muted" style="margin-top:5px;">
             群聊 ${a.chat_turns} 轮 · 均耗时 ${(a.avg_duration_ms / 1000).toFixed(1)}s
-            ${a.avg_tok_per_sec ? ` · ⚡ ${a.avg_tok_per_sec} tok/s` : ''}
+            ${a.avg_tok_per_sec ? ` · ${a.avg_tok_per_sec} tok/s` : ''}
             ${a.avg_ttft_ms ? ` · 首字 ${(a.avg_ttft_ms / 1000).toFixed(2)}s` : ''}
             · Token ${formatTokNum(a.input_tokens)}入 / ${formatTokNum(a.cache_read_tokens)}缓存 / ${formatTokNum(a.output_tokens)}出
             · ¥${Number(a.cost_cny || 0).toFixed(3)} ($${Number(a.cost_usd || 0).toFixed(4)})
@@ -4319,7 +4772,7 @@ function renderUnifiedSessions() {
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span class="who-${mk}" style="font-weight:600;">@${esc(s.source)}</span>
               ${s.model ? `<span class="flat-tag" style="padding:1px 6px;font-size:10.5px;">${esc(s.model)}</span>` : ''}
-              ${wsShort ? `<span class="mono-ellipsis" style="max-width:240px;" title="${esc(s.workspace_dir)}">📁 ${esc(wsShort)}</span>` : ''}
+              ${wsShort ? `<span class="mono-ellipsis" style="max-width:240px;" title="${esc(s.workspace_dir)}">${esc(wsShort)}</span>` : ''}
               <span>${s.message_count || 0} 条 · ${s.request_count || 0} 次请求</span>
             </div>
             <div style="display:flex;align-items:center;gap:10px;font-family:var(--mono);font-size:11px;">
@@ -4580,14 +5033,7 @@ function renderSettingsView() {
     <div class="settings-card">
       <div class="settings-card-head">
         <div style="display:flex;align-items:center;gap:10px;">
-          <div class="hero-icon" style="width:38px;height:38px;margin:0;border-radius:10px;">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-              <path d="M12 2.5L20.2 7.25V16.75L12 21.5L3.8 16.75V7.25L12 2.5Z" stroke="currentColor" stroke-width="1.8" fill="var(--brand-soft)"/>
-              <circle cx="12" cy="8.5" r="2" fill="#d97706"/>
-              <circle cx="8.5" cy="14.5" r="2" fill="#059669"/>
-              <circle cx="15.5" cy="14.5" r="2" fill="#7c3aed"/>
-            </svg>
-          </div>
+          <div class="hero-icon" style="width:38px;height:38px;margin:0;border-radius:10px;">${UI_ICO.appMark}</div>
           <div>
             <div style="display:flex;align-items:center;gap:8px;">
               <strong style="font-size:15px;">AgentHub v${esc(s.version)}</strong>
@@ -5054,20 +5500,51 @@ document.addEventListener('click', async (e) => {
 
   // Close popovers if clicking outside
   const insideAnyPop =
+    $('attach-popover')?.contains(t) ||
     $('skill-popover')?.contains(t) ||
     $('perm-popover')?.contains(t) ||
     $('model-popover')?.contains(t) ||
     $('inline-ac-popover')?.contains(t) ||
+    $('btn-attach-file')?.contains(t) ||
     $('btn-skill-picker')?.contains(t) ||
     $('btn-perm-picker')?.contains(t) ||
     $('btn-model-picker')?.contains(t);
   if (!insideAnyPop) closeAllComposerPopovers();
 
-  // Safe external links inside Markdown
+  // Built-in Browser quick cards & tabs
+  const btabClose = t.closest('[data-btab-close]');
+  if (btabClose) {
+    e.stopPropagation();
+    window.agentHubDesktop?.browser?.closeTab(btabClose.dataset.btabClose).then((st) => {
+      state.browser.state = st;
+      renderBuiltInBrowserChrome();
+    }).catch(() => {});
+    return;
+  }
+  const btabSw = t.closest('[data-btab-switch]');
+  if (btabSw) {
+    window.agentHubDesktop?.browser?.switchTab(btabSw.dataset.btabSwitch).then((st) => {
+      state.browser.state = st;
+      renderBuiltInBrowserChrome();
+    }).catch(() => {});
+    return;
+  }
+  const browserGoBtn = t.closest('[data-browser-go]');
+  if (browserGoBtn) {
+    openBuiltInBrowser(browserGoBtn.dataset.browserGo);
+    return;
+  }
+
+  // Safe external links inside Markdown: normal click opens in Built-In Browser; Ctrl/Shift+Click opens OS browser!
   const extLink = t.closest('a[data-ext-url]');
-  if (extLink && isElectron && window.agentHubDesktop?.openExternal) {
+  if (extLink && isElectron) {
     e.preventDefault();
-    window.agentHubDesktop.openExternal(extLink.dataset.extUrl);
+    const href = extLink.dataset.extUrl;
+    if ((e.ctrlKey || e.metaKey || e.shiftKey) && window.agentHubDesktop?.openExternal) {
+      window.agentHubDesktop.openExternal(href);
+    } else {
+      openBuiltInBrowser(href);
+    }
     return;
   }
 
@@ -5632,22 +6109,19 @@ document.addEventListener('click', async (e) => {
 
   const cliPathBtn = t.closest('[data-set-cli-path]');
   if (cliPathBtn) {
-    const aid = cliPathBtn.dataset.setCliPath;
-    const curPath = state.discovery?.cli_overrides?.[aid] || state.discovery?.agents?.[aid]?.resolved_command || '';
-    const nextPath = window.prompt(`自定义 @${aid} 本机 CLI 路径（留空恢复自动检索）：`, curPath);
-    if (nextPath === null) return;
-    try {
-      const res = await api('/api/discovery/cli-overrides', {
-        method: 'PUT',
-        body: JSON.stringify({ overrides: { [aid]: nextPath.trim() } }),
-      });
-      state.discovery = res.discovery;
-      state.extensions = res.discovery?.extensions || {};
-      await loadHealthAndDiscovery(false);
-      await loadRooms();
-      renderEcologyView();
-      toast(nextPath.trim() ? `已更新 @${aid} 路径并重新验证` : `已恢复 @${aid} 自动检索`);
-    } catch (err) { toast(`更新路径失败: ${err.message}`, 'err'); }
+    openCliPathModal(cliPathBtn.dataset.setCliPath);
+    return;
+  }
+
+  const revealTool = t.closest('[data-reveal-tool-path]');
+  if (revealTool) {
+    const targetPath = revealTool.dataset.revealToolPath;
+    if (targetPath && isElectron && window.agentHubDesktop?.revealPath) {
+      window.agentHubDesktop.revealPath(targetPath);
+    } else if (targetPath) {
+      navigator.clipboard?.writeText(targetPath).catch(() => {});
+      toast(`已复制路径: ${targetPath}`);
+    }
     return;
   }
 
@@ -5992,6 +6466,13 @@ document.querySelectorAll('.sb-nav-item[data-view]').forEach((b) => {
 $('btn-toggle-sidebar').addEventListener('click', () => {
   const collapsed = $('app-frame').classList.toggle('sidebar-collapsed');
   localStorage.setItem(`${LS_PREFIX}sb_collapsed`, collapsed ? '1' : '0');
+  requestAnimationFrame(() => {
+    if (!$('chat-drawer')?.classList.contains('hidden')) {
+      applyDrawerWidth(state.browser.drawerWidth, false);
+    } else {
+      scheduleBrowserBoundsSync();
+    }
+  });
 });
 $('btn-theme-toggle').addEventListener('click', () => {
   const order = ['light', 'dark', 'system'];
@@ -6184,9 +6665,95 @@ document.querySelectorAll('#eco-filter-seg .seg-btn').forEach((b) => {
 });
 $('eco-search').addEventListener('input', (e) => { state.ecoSearch = e.target.value; renderEcologyView(); });
 
+$('btn-open-browser-pane')?.addEventListener('click', () => {
+  const drawerHidden = $('chat-drawer').classList.contains('hidden');
+  if (!drawerHidden && state.drawerTab === 'browser') toggleRightDrawer(true);
+  else openBuiltInBrowser();
+});
 $('btn-toggle-drawer').addEventListener('click', () => toggleRightDrawer(false));
 $('btn-close-drawer').addEventListener('click', () => toggleRightDrawer(true));
-$('btn-drawer-refresh').addEventListener('click', () => { loadWorkspaceStatus(); loadOpsData().catch(() => {}); });
+$('btn-drawer-refresh').addEventListener('click', () => {
+  if (state.drawerTab === 'browser') {
+    window.agentHubDesktop?.browser?.reload().catch(() => {});
+    probeBrowserLocalServers(true).catch(() => {});
+  } else {
+    loadWorkspaceStatus();
+    loadOpsData().catch(() => {});
+  }
+});
+
+// Resizable Right Workbench Drawer Handle
+(() => {
+  const handle = $('drawer-resize-handle');
+  if (!handle) return;
+  let dragging = false;
+  handle.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    dragging = true;
+    handle.classList.add('dragging');
+    document.body.style.cursor = 'col-resize';
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!dragging) return;
+    const nextW = window.innerWidth - e.clientX;
+    applyDrawerWidth(nextW, false);
+  });
+  window.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    dragging = false;
+    handle.classList.remove('dragging');
+    document.body.style.cursor = '';
+    localStorage.setItem(`${LS_PREFIX}drawer_w`, String(state.browser.drawerWidth));
+    scheduleBrowserBoundsSync();
+  });
+})();
+
+// Built-In Browser Toolbar Bindings
+$('btn-browser-new-tab')?.addEventListener('click', async () => {
+  if (!window.agentHubDesktop?.browser) return;
+  state.browser.state = await window.agentHubDesktop.browser.newTab('about:blank');
+  renderBuiltInBrowserChrome();
+  $('browser-url-input')?.focus();
+});
+$('btn-browser-back')?.addEventListener('click', () => window.agentHubDesktop?.browser?.back().catch(() => {}));
+$('btn-browser-fwd')?.addEventListener('click', () => window.agentHubDesktop?.browser?.forward().catch(() => {}));
+$('btn-browser-reload')?.addEventListener('click', () => {
+  if (state.browser.state?.active_tab?.loading) window.agentHubDesktop?.browser?.stop().catch(() => {});
+  else window.agentHubDesktop?.browser?.reload().catch(() => {});
+});
+$('browser-url-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const val = $('browser-url-input')?.value?.trim();
+  if (!val) return;
+  $('browser-url-input').blur();
+  await openBuiltInBrowser(val);
+});
+$('btn-browser-devtools')?.addEventListener('click', () => {
+  window.agentHubDesktop?.browser?.openDevTools().catch((err) => toast(`DevTools 失败: ${err.message}`, 'err'));
+});
+$('btn-browser-wide')?.addEventListener('click', () => {
+  const wideW = Math.round(window.innerWidth * 0.56);
+  const isWide = state.browser.drawerWidth >= Math.round(window.innerWidth * 0.46);
+  applyDrawerWidth(isWide ? 420 : Math.max(620, wideW), true);
+});
+$('btn-browser-ext')?.addEventListener('click', () => {
+  const curUrl = state.browser.state?.active_tab?.url;
+  if (curUrl && /^https?:\/\//i.test(curUrl)) {
+    window.agentHubDesktop?.openExternal?.(curUrl);
+  } else {
+    toast('当前未打开有效网页');
+  }
+});
+$('btn-browser-probe')?.addEventListener('click', () => probeBrowserLocalServers(false));
+$('btn-browser-capture')?.addEventListener('click', captureBuiltInBrowserToChat);
+$('btn-browser-errors')?.addEventListener('click', pasteBrowserErrorsToChat);
+$('btn-browser-clear-console')?.addEventListener('click', async () => {
+  if (!window.agentHubDesktop?.browser) return;
+  await window.agentHubDesktop.browser.getConsole({ level: 'all', limit: 1, clear: true }).catch(() => {});
+  state.browser.state = await window.agentHubDesktop.browser.getState();
+  renderBuiltInBrowserChrome();
+  toast('已清空当前标签页控制台日志');
+});
 $('btn-diff-close').addEventListener('click', () => $('drawer-ws-diff-box').classList.add('hidden'));
 $('btn-diff-reveal').addEventListener('click', () => {
   if (state.drawerDiffPath && isElectron && window.agentHubDesktop?.revealPath) {
@@ -6318,7 +6885,7 @@ $('chat-input').addEventListener('paste', async (e) => {
   }
 });
 
-$('btn-attach-file').addEventListener('click', async () => {
+async function triggerPickLocalFiles() {
   if (isElectron && window.agentHubDesktop?.pickFiles) {
     const picked = await window.agentHubDesktop.pickFiles(state.room?.workspace_dir || undefined);
     for (const f of picked || []) addLocalFileRef(f.path, f.name, f.size, 'file');
@@ -6326,8 +6893,9 @@ $('btn-attach-file').addEventListener('click', async () => {
   } else {
     $('hidden-file-input').click();
   }
-});
-$('btn-attach-folder')?.addEventListener('click', async () => {
+}
+
+async function triggerPickLocalFolders() {
   if (isElectron && window.agentHubDesktop?.pickFolders) {
     const picked = await window.agentHubDesktop.pickFolders(state.room?.workspace_dir || undefined);
     for (const d of picked || []) addLocalFileRef(d.path, d.name, 0, 'folder');
@@ -6338,6 +6906,82 @@ $('btn-attach-folder')?.addEventListener('click', async () => {
       addLocalFileRef(manual.trim(), null, 0, 'folder');
       toast('已引用本地文件夹');
     }
+  }
+}
+
+$('btn-attach-file').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const pop = $('attach-popover');
+  if (!pop) {
+    triggerPickLocalFiles();
+    return;
+  }
+  const opening = pop.classList.contains('hidden');
+  closeAllComposerPopovers();
+  if (opening) pop.classList.remove('hidden');
+});
+document.querySelectorAll('#attach-popover [data-attach-action]').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    const action = btn.dataset.attachAction;
+    closeAllComposerPopovers();
+    if (action === 'snip-region') {
+      await captureScreenRegionToChat({ hideMainWindow: false });
+    } else if (action === 'snip-hide-window') {
+      await captureScreenRegionToChat({ hideMainWindow: true });
+    } else if (action === 'snip-browser') {
+      await captureBuiltInBrowserToChat();
+    } else if (action === 'paste-clipboard-img') {
+      await pasteClipboardImageToChat();
+    } else if (action === 'pick-files') {
+      await triggerPickLocalFiles();
+    } else if (action === 'pick-folders') {
+      await triggerPickLocalFolders();
+    }
+  });
+});
+$('btn-attach-folder')?.addEventListener('click', triggerPickLocalFolders);
+
+// Native Modal Bindings: Custom CLI Path & Rename Room (replaces unsupported Electron window.prompt)
+$('cli-path-close')?.addEventListener('click', () => $('cli-path-modal')?.classList.add('hidden'));
+$('cli-path-cancel')?.addEventListener('click', () => $('cli-path-modal')?.classList.add('hidden'));
+$('btn-cli-path-browse')?.addEventListener('click', async () => {
+  if (isElectron && window.agentHubDesktop?.pickCliFile) {
+    const picked = await window.agentHubDesktop.pickCliFile($('cli-path-input')?.value?.trim() || undefined);
+    if (picked) $('cli-path-input').value = picked;
+  } else if (isElectron && window.agentHubDesktop?.pickFiles) {
+    const picked = await window.agentHubDesktop.pickFiles();
+    if (picked?.[0]?.path) $('cli-path-input').value = picked[0].path;
+  } else {
+    toast('请直接粘贴本机可执行文件的完整 Windows 路径');
+  }
+});
+$('btn-cli-path-reset')?.addEventListener('click', async () => {
+  if (!pendingCliPathAgentId) return;
+  await submitCliPathOverride(pendingCliPathAgentId, '');
+});
+$('cli-path-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!pendingCliPathAgentId) return;
+  await submitCliPathOverride(pendingCliPathAgentId, $('cli-path-input')?.value || '');
+});
+
+$('rename-room-close')?.addEventListener('click', () => $('rename-room-modal')?.classList.add('hidden'));
+$('rename-room-cancel')?.addEventListener('click', () => $('rename-room-modal')?.classList.add('hidden'));
+$('rename-room-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const roomId = pendingRenameRoomId;
+  const nextTitle = ($('rename-room-input')?.value || '').trim();
+  if (!roomId || !nextTitle) return;
+  try {
+    await api(`/api/rooms/${roomId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title: nextTitle }),
+    });
+    $('rename-room-modal')?.classList.add('hidden');
+    toast('已重命名会话');
+    await loadRooms();
+  } catch (err) {
+    toast(`重命名失败: ${err.message}`, 'err');
   }
 });
 $('hidden-file-input').addEventListener('change', async (e) => {
@@ -6910,6 +7554,7 @@ document.addEventListener('keydown', (e) => {
     if (state.cmdPalette.open) { closeCommandPalette(); return; }
     if (!$('confirm-modal').classList.contains('hidden')) { closeConfirm(); return; }
     const anyPop =
+      !$('attach-popover')?.classList.contains('hidden') ||
       !$('skill-popover').classList.contains('hidden') ||
       !$('perm-popover').classList.contains('hidden') ||
       !$('model-popover').classList.contains('hidden') ||
@@ -6927,6 +7572,8 @@ document.addEventListener('keydown', (e) => {
       'custom-balance-modal',
       'new-project-modal',
       'project-charter-modal',
+      'cli-path-modal',
+      'rename-room-modal',
     ];
     const anyModal = modalIds.some((id) => $(id) && !$(id).classList.contains('hidden'));
     if (anyModal) {
@@ -6948,6 +7595,9 @@ document.addEventListener('keydown', (e) => {
     await applyTheme(state.themePref, false);
     await loadHealthAndDiscovery(true);
     await loadRooms();
+    if (isElectron && window.agentHubDesktop?.browser) {
+      initBuiltInBrowser().catch(() => {});
+    }
     setTimeout(() => {
       loadAppSettings().then(() => {
         if (state.appSettings?.auto_check_updates) checkAppUpdateNow(true).catch(() => {});
